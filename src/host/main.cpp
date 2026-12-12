@@ -2202,6 +2202,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		choice("Rounds to win (vs player)", "Rounds needed to win a match between two players.", 3, 2, 5, [](int v) { return std::to_string(v); });
 		energy("Energy (vs CPU)", "Each fighter's energy in a match against the computer (the arcade's ENERGY MAX).", 8, 160, 360);
 		energy("Energy (vs player)", "Each fighter's energy in a match between two players.", 12, 180, 400);
+		choice("Stage select (vs player)", "Challenger lets the incoming player pick the stage. Off uses the normal stage order.", 0x17, 0, 1,
+			[](int v) { return std::string(v == 0 ? "Challenger" : "Off"); });
 		choice("Demo sound", "Sound during the demo that plays between games.", 7, 0, 1, [&](int v) { return on_off(v == 0); });
 		choice("Country", "The arcade's region: Japan, USA, Export or Asia. It changes the game's text and what it shows.", 0x1E, 0, 3,
 			[](int v) { return std::string(COUNTRY[v]); });
