@@ -532,9 +532,10 @@ void Raster::draw_tri(const Tri &T, int layer, int band0, int band1)
 					float gxp = (px - gx) / xscale, gyp = py / scale;
 					float ex = (gxp - vp.spot_ellipse[0]) / vp.spot_ellipse[2], ey = (gyp - vp.spot_ellipse[1]) / vp.spot_ellipse[3];
 					float ell = std::max(0.0f, 1.0f - (ex * ex + ey * ey));
-					// (the spotlight's distances in Step 1.0's view space / 2048, as the reference's: VF3's lava cave is
-					// lit red across the arena, 9,000 units from the camera, by a spotlight 2,304 deep)
-					const float sz = a[2] * (1.0f / 2048.0f);
+					// (the spotlight's distances in Step 1.0's view space, as the reference's New3D: VF3's lava cave's
+					// red spotlight, 2,304 deep, lights only what is near the camera, the arena brown and orange as on the
+					// arcade's; the reference's Legacy3D's / 2048 lit it red across the arena, 9,000 units away; issue #19)
+					const float sz = a[2];
 					float enable = -sz >= vp.spot_range[0] ? 1.0f : 0.0f;
 					float range = 0;
 					if (vp.spot_range[1] != 0) {
@@ -553,11 +554,13 @@ void Raster::draw_tri(const Tri &T, int layer, int band0, int band1)
 					else sun = vp.sun[0] * a[3] + vp.sun[1] * a[4] + vp.sun[2] * a[5];
 					sun = std::clamp(sun, -1.0f, 1.0f);
 					if (sun_clamp || c.a < 0.999f) sun = std::max(sun, 0.0f);
-					// the sun and ambient light up to full, the spotlight's colour on top
+					// the sun and ambient light up to full, the spotlight's colour on top, the sum up to full too (Step
+					// 1.0's, as the reference's New3D: Team Battle's sumo ring, lit by a red spotlight over the whole
+					// screen, and VF3's lava cave were twice as red; issue #19). r3d.hlsl's the same
 					float li = std::min(sun * vp.sun_intensity + vp.ambient, 1.0f);
-					float lr = li + vp.spot_colour[0] * lobe;
-					float lg = li + vp.spot_colour[1] * lobe;
-					float lb = li + vp.spot_colour[2] * lobe;
+					float lr = std::min(li + vp.spot_colour[0] * lobe, 1.0f);
+					float lg = std::min(li + vp.spot_colour[1] * lobe, 1.0f);
+					float lb = std::min(li + vp.spot_colour[2] * lobe, 1.0f);
 					c.r *= lr; c.g *= lg; c.b *= lb;
 					if (mesh.specular) {
 						float s;

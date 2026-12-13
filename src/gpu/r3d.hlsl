@@ -236,7 +236,7 @@ FsOut main(PolyV i)
 		float gxp = (i.pos.x - gx) / xscale, gyp = i.pos.y / yscale;
 		float ex = (gxp - vp.spot_ellipse.x) / vp.spot_ellipse.z, ey = (gyp - vp.spot_ellipse.y) / vp.spot_ellipse.w;
 		float ell = max(0.0, 1.0 - (ex * ex + ey * ey));
-		const float sz = i.view.z * (1.0 / 2048.0);   // (as the CPU's: Step 1.0's spotlight distances / 2048)
+		const float sz = i.view.z;   // (as the CPU's: Step 1.0's spotlight distances in view space, as New3D's)
 		float enable = -sz >= vp.spot_range.x ? 1.0 : 0.0;
 		float range = 0;
 		if (vp.spot_range.y != 0) {
@@ -255,7 +255,7 @@ FsOut main(PolyV i)
 		sun = clamp(sun, -1.0, 1.0);
 		if (vp.light.y > 0 || c.a < 0.999) sun = max(sun, 0.0);
 		float li = min(sun * vp.sun.w + vp.light.x, 1.0);
-		float3 l3 = li + vp.spot_colour.rgb * lobe;
+		float3 l3 = min(li + vp.spot_colour.rgb * lobe, 1.0);   // (the sum up to full: Step 1.0's, as r3d_raster's)
 		c.rgb *= l3;
 		if (d.flags & F_SPECULAR) {
 			float s;
