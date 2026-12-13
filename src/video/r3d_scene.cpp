@@ -515,9 +515,67 @@ void mesh_state(Mesh &m, const uint32_t *h)
 	}
 }
 
+// VF3's beach stage (Jeffry's, and Team Battle's at night) has a texture animation for a model the game's model table
+// gives no words (model 0x1488: 0 in the table at 0xFFA1A440), but its routine (Revision D 0x49A0C, its loop at
+// 0x49B48) rewrites the texture's place in the model's first polygon before it looks at the count. So every few
+// frames it rewrites the first polygon of whatever model the game's allocator put at the same RAM address (the empty
+// model takes no room): a fighter's head (which one the matchup decides; every fighter's in the runs checked), whose
+// first polygon (by the mouth) then shows another corner of texture sheet 1 (black, or someone's clothes) whenever
+// the head is sent to the Real3D again (the win pose, the faces they pull). The arcade drew the same, a pixel or so at
+// its 384 lines; at 4K it is a dark triangle. The place the model had is in none of the game's memories any more, and
+// the game's state is left alone: the picture takes it back from the polygons around it.
+// A polygon RAM model's first polygon is taken to have had its place rewritten so when it is textured at a place no
+// other polygon of the model (on that sheet) uses, and polygons of the model on a texture of the same size, sheet and
+// format give one of its corners again with the same texture coordinates (the same corner of the same picture); first
+// is then its header with the place most of those have. (false: not so)
+bool stray_texture_place(const uint32_t *h, const uint32_t *limit, uint32_t first[7])
+{
+	auto size_of = [](const uint32_t *q) { return 7 + (((q[0] & 0x40) ? 4 : 3) - shared_count[q[0] & 0xF]) * 4; };
+	if (h + 7 > limit || h[6] == 0 || (h[1] & 4) || !(h[6] & 0x400) || h + size_of(h) > limit)
+		return false;
+	const uint32_t place_4 = 0x3F, place_5 = 0xFF;   // (the bits the animation writes: X in 4's 0-5 and 5's 7, Y in 5's 0-4)
+	auto place = [&](const uint32_t *q) { return (q[4] & place_4) << 8 | (q[5] & place_5); };
+	auto vertex_is = [](const uint32_t *a, const uint32_t *b) {   // (the same place, normals aside, and texture coordinates)
+		return !((a[0] ^ b[0]) & 0xFFFFFF00) && !((a[1] ^ b[1]) & 0xFFFFFF00) && !((a[2] ^ b[2]) & 0xFFFFFF00) && a[3] == b[3];
+	};
+	const int own = size_of(h) / 4 - 1;   // (its corners given here, not taken from the model before)
+	if (own < 1)
+		return false;
+	struct Count { uint32_t place; int n; const uint32_t *by; };
+	Count counts[8];
+	int kinds = 0;
+	for (const uint32_t *q = h + size_of(h); q + 7 <= limit && q[6] != 0 && q + size_of(q) <= limit; q += size_of(q)) {
+		if ((q[6] & 0x400) && !((q[4] ^ h[4]) & 0x40) && place(q) == place(h))
+			return false;   // (its place is one the model has: not rewritten, or rewritten to one of its own)
+		if ((q[6] & 0x400) && !((q[4] ^ h[4]) & 0x40) && !((q[3] ^ h[3]) & 0x3F) && !((q[6] ^ h[6]) & 0x380)) {
+			bool beside = false;
+			for (int i = 0; i < size_of(q) / 4 - 1 && !beside; i++)
+				for (int k = 0; k < own && !beside; k++)
+					beside = vertex_is(q + 7 + i * 4, h + 7 + k * 4);
+			if (beside) {
+				int c = 0;
+				while (c < kinds && counts[c].place != place(q)) c++;
+				if (c == kinds && kinds < 8) counts[kinds++] = { place(q), 0, q };
+				if (c < kinds) counts[c].n++;
+			}
+		}
+		if (q[1] & 4)
+			break;
+	}
+	const Count *most = nullptr;
+	for (int c = 0; c < kinds; c++)
+		if (!most || counts[c].n > most->n) most = &counts[c];
+	if (!most)
+		return false;
+	memcpy(first, h, 7 * sizeof(uint32_t));
+	first[4] = (h[4] & ~place_4) | (most->by[4] & place_4);
+	first[5] = (h[5] & ~place_5) | (most->by[5] & place_5);
+	return true;
+}
+
 } // namespace
 
-Meshes SceneBuilder::parse(const uint32_t *h, bool dynamic)
+Meshes SceneBuilder::parse(const uint32_t *src, bool dynamic)
 {
 	(void)dynamic;
 	auto out = std::make_shared<std::vector<Mesh>>();
@@ -526,10 +584,14 @@ Meshes SceneBuilder::parse(const uint32_t *h, bool dynamic)
 	uint32_t last_rgba = 0;
 	Mesh *mesh = nullptr;
 	const uint32_t *end_lo = poly + 0x100000, *end_rom = vrom + 0x1000000;
-	const uint32_t *limit = (h >= poly && h < end_lo) ? end_lo : end_rom;
+	const bool in_poly_ram = src >= poly && src < end_lo;
+	const uint32_t *limit = in_poly_ram ? end_lo : end_rom;
+	uint32_t first[7];
+	const bool stray = in_poly_ram && stray_texture_place(src, limit, first);
 	for (int guard = 0; guard < 200000; guard++) {
-		if (h + 7 > limit || h[6] == 0)
+		if (src + 7 > limit || src[6] == 0)
 			break;
+		const uint32_t *h = (guard == 0 && stray) ? first : src;   // the polygon's header
 		uint8_t colour[4];
 		if (!(h[1] & 2)) {
 			const uint32_t ci = (colour_table + ((h[4] >> 8) & 0xFFF)) & 0xFFFFF;
@@ -582,7 +644,7 @@ Meshes SceneBuilder::parse(const uint32_t *h, bool dynamic)
 		if (!smooth)
 			for (int i = 0; i < count; i++) memcpy(v[i].normal, face, sizeof(face));
 		const float np = float(h[5] >> 8) / 4096.0f;
-		const uint32_t *d = h + 7;
+		const uint32_t *d = src + 7;
 		for (; j < count; j++, d += 4) {
 			if (d + 4 > limit) break;
 			v[j].pos[0] = float(int32_t(d[0]) >> 8) / 128.0f;
@@ -634,7 +696,7 @@ Meshes SceneBuilder::parse(const uint32_t *h, bool dynamic)
 		}
 		if (h[1] & 4)
 			break;
-		h += 7 + (count - shared_count[h[0] & 0xF]) * 4;
+		src += 7 + (count - shared_count[h[0] & 0xF]) * 4;
 	}
 	// meshes with no triangles are dropped
 	out->erase(std::remove_if(out->begin(), out->end(), [](const Mesh &m) { return m.verts.empty(); }), out->end());
