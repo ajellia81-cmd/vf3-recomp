@@ -443,6 +443,7 @@ struct settings
 	bool upgraded = false;   // (an upgrade made as it was read: saved at once)
 	bool pads_swapped=false;
 	int ios_resolution=0, brightness=100;
+	int hud_hidden = 0;
 	bool haptic_enabled=true;
 	int haptic_strength=75, haptic_players=1;
 	int scale = 0, aspect = 0, volume = 100, renderer3d = 2;   // renderer3d: 0 the CPU, 1 the GPU, 2 Auto
@@ -494,6 +495,7 @@ struct settings
 		flag("sharp_textures", sharp_textures);
 		num("screen_filter", filter, 0, 2);
 		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,50,200);
+		num("hud_hidden", hud_hidden, 0, 1);
 		flag("haptic_enabled",haptic_enabled); num("haptic_strength",haptic_strength,0,100); num("haptic_players",haptic_players,1,3);
 		num("crt_colours", crt_colours, 0, 5);
 		num("graphics", graphics, 0, 1);
@@ -548,6 +550,7 @@ struct settings
 		fprintf(f, "crt_colours = %d\nsharp_textures = %d\n", crt_colours, int(sharp_textures));
 		if (graphics) fprintf(f, "graphics = %d\n", graphics);
 		fprintf(f,"ios_resolution = %d\nbrightness = %d\n",ios_resolution,brightness);
+		fprintf(f, "hud_hidden = %d\n", hud_hidden);
 		fprintf(f,"haptic_enabled = %d\n",int(haptic_enabled));
 		fprintf(f,"haptic_strength = %d\nhaptic_players = %d\n",haptic_strength,haptic_players);
 		fprintf(f, "screen_filter = %d\nantialiasing = %d\nmusic_volume = %d\neffects_volume = %d\narcade_coins = %d\nframe_timings = %d\n", filter, aa, music, effects, arcade_coin, int(timings));
@@ -867,7 +870,7 @@ struct Game
 	struct View {
 		video::Scene scene[2];
 		int newest = 0;
-		bool have_prev = false, full_3d = false, bg_moved = false;
+		bool have_prev = false, full_3d = false, bg_moved = false, fight_screen = false;
 		float bg_dx = 0, bg_dy = 0;
 		std::vector<uint32_t> below = std::vector<uint32_t>(video::W * video::H), above = std::vector<uint32_t>(video::W * video::H);
 		std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::H);
@@ -883,6 +886,8 @@ struct Game
 		view.scene[view.newest] = scene[newest];
 		view.have_prev = have_prev;
 		view.full_3d = full_3d;
+		constexpr size_t MODE = 0x102008 ^ 3;
+		view.fight_screen = board.ram.size() > MODE && board.ram[MODE] == 7;
 		view.bg_moved = bg_moved;
 		view.bg_dx = bg_dx;
 		view.bg_dy = bg_dy;
@@ -1849,7 +1854,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				                        : SDL_FRect{ all.x, y0, mid.x - all.x, y1 - y0 };
 				if (bar.w > 0) SDL_RenderFillRect(ren, &bar);
 			}
-		SDL_RenderTexture(ren, tex_above, nullptr, &mid);
+		if (!cfg.hud_hidden || !game.view.fight_screen)
+			SDL_RenderTexture(ren, tex_above, nullptr, &mid);
 		if (crt) {
 			SDL_SetRenderTarget(ren, nullptr);
 			SDL_SetGPURenderState(ren, cfg.crt_colours && !crt_failed ? crt_state : nullptr);
@@ -2053,6 +2059,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	auto back_item = [&] { return menu_item{ "Back", "Back to the previous page.", {}, {}, [&] { menu.pop(); } }; };
 	auto display_page = [&] {
 		menu_page p{ "Display", "", {} };
+		p.items.push_back({ "Fight HUD", "Show or hide health bars, names and the timer during fights.",
+			[&] { return on_off(!cfg.hud_hidden); },
+			[&](int) { cfg.hud_hidden = !cfg.hud_hidden; cfg_dirty = true; } });
 		#if defined(VF3_IOS)
 		p.items.push_back({ "Resolution", "Original 1x-6x raster scales, then 2868 x 1320 output resolved from 4x. All choices honor Picture shape.",
 			[&]{return cfg.ios_resolution?std::to_string(cfg.ios_resolution)+"x":std::string("2868 x 1320 (iPhone)");},
