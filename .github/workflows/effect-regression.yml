@@ -3,7 +3,7 @@ name: Smooth-motion effect regression (compile only)
 on:
   push:
     branches: [ios-port]
-    paths: ['.github/workflows/effect-regression.yml', 'src/video/r3d_scene.cpp', 'tools/checks/effect_flipbook.cpp']
+    paths: ['.github/workflows/effect-regression.yml', 'src/host/**', 'src/video/**', 'src/gpu/**', 'src/machine/**', 'src/sound/**', 'tools/checks/**']
   workflow_dispatch:
 permissions:
   contents: read
