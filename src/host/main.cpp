@@ -1415,6 +1415,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	static video::Scene between;
 	SDL_Texture *tex3d = nullptr, *tex_below = nullptr, *tex_above = nullptr;
 	bool g3_shown = false;   // the picture on show is the GPU's
+	bool shown_3d_hidden = false;
 	uint32_t side_colour[2] = { 0xFF000000u, 0xFF000000u };   // widescreen's bars beside the 2D (left, right)
 	bool sky_wide = false;
 	float bg_shift_x = 0, bg_shift_y = 0;   // the layers below the 3D moved back towards the frame before (draw_below)
@@ -1616,6 +1617,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			        int(s == &between), models, s->viewports.size(), int(game.view.full_3d), int(sky_wide), side_colour[0], int(s->blank));
 		}
 		if (new_2d) {
+			shown_3d_hidden = !game.view.above.empty() &&
+				std::all_of(game.view.above.begin(), game.view.above.end(), [](uint32_t px) { return (px >> 24) == 0xff; });
 			// A stage: the 3D full width and the 2D over it clear of the 4:3 edges (a fight's HUD never reaches them)
 			// covering under half of the rest (a fight's HUD and a replay's under 10%, the ranking's a third; the
 			// close-ups' and the next match's pictures, 2D over a hidden stage, all of it). Rows opaque all the way
@@ -1855,8 +1858,11 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			const SDL_FRect bar = s ? SDL_FRect{ mid.x + mid.w, all.y, all.x + all.w - (mid.x + mid.w), all.h } : SDL_FRect{ all.x, all.y, mid.x - all.x, all.h };
 			if (bar.w > 0) SDL_RenderFillRect(ren, &bar);
 		}
-		draw_below(all, mid);
-		SDL_RenderTexture(ren, g3_shown && g3.tex ? g3.tex : tex3d, nullptr, &all);
+		const bool show_hud = !cfg.hud_hidden || !game.view.fight_screen;
+		if (!shown_3d_hidden || !show_hud) {
+			draw_below(all, mid);
+			SDL_RenderTexture(ren, g3_shown && g3.tex ? g3.tex : tex3d, nullptr, &all);
+		}
 		const float ky = mid.h / video::H;
 		for (int s = 0; s < 2; s++)
 			for (const SideRun &r : side_cover[s]) {
@@ -1866,7 +1872,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				                        : SDL_FRect{ all.x, y0, mid.x - all.x, y1 - y0 };
 				if (bar.w > 0) SDL_RenderFillRect(ren, &bar);
 			}
-		if (!cfg.hud_hidden || !game.view.fight_screen)
+		if (show_hud)
 			SDL_RenderTexture(ren, tex_above, nullptr, &mid);
 		if (crt) {
 			SDL_SetRenderTarget(ren, nullptr);
