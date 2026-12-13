@@ -444,6 +444,8 @@ struct settings
 	bool upgraded = false;   // (an upgrade made as it was read: saved at once)
 	bool pads_swapped=false;
 	int ios_resolution=0, brightness=100;
+	int frame_limit = -1;
+	bool vsync = true;
 	int gamma = 100;
 	int hud_hidden = 0;
 	bool debug_mode = false;
@@ -501,6 +503,8 @@ struct settings
 		num("hud_hidden", hud_hidden, 0, 1);
 		flag("debug_mode", debug_mode);
 		num("gamma", gamma, 50, 200);
+		num("frame_limit", frame_limit, -1, 144);
+		flag("vsync", vsync);
 		flag("haptic_enabled",haptic_enabled); num("haptic_strength",haptic_strength,0,100); num("haptic_players",haptic_players,1,3);
 		num("crt_colours", crt_colours, 0, 5);
 		num("graphics", graphics, 0, 1);
@@ -558,6 +562,7 @@ struct settings
 		fprintf(f, "hud_hidden = %d\n", hud_hidden);
 		if (debug_mode) fprintf(f, "debug_mode = 1\n");
 		fprintf(f, "gamma = %d\n", gamma);
+		fprintf(f, "frame_limit = %d\nvsync = %d\n", frame_limit, int(vsync));
 		fprintf(f,"haptic_enabled = %d\n",int(haptic_enabled));
 		fprintf(f,"haptic_strength = %d\nhaptic_players = %d\n",haptic_strength,haptic_players);
 		fprintf(f, "screen_filter = %d\nantialiasing = %d\nmusic_volume = %d\neffects_volume = %d\narcade_coins = %d\nframe_timings = %d\n", filter, aa, music, effects, arcade_coin, int(timings));
@@ -1337,7 +1342,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	}
 	if (!ren) ren = SDL_CreateRenderer(win, nullptr);
 	if (!ren) return fail(std::string("Couldn't start the graphics: ") + SDL_GetError());
-	SDL_SetRenderVSync(ren, 1);
+	SDL_SetRenderVSync(ren, cfg.vsync ? 1 : 0);
 	fprintf(stderr, "renderer: %s\n", SDL_GetRendererName(ren));
 
 	// ---- the picture ----
@@ -2077,6 +2082,17 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	auto back_item = [&] { return menu_item{ "Back", "Back to the previous page.", {}, {}, [&] { menu.pop(); } }; };
 	auto display_page = [&] {
 		menu_page p{ "Display", "", {} };
+		p.items.push_back({ "V-Sync", "Present at a display refresh when supported.",
+			[&] { int mode = 0; return on_off(SDL_GetRenderVSync(ren, &mode) && mode != 0); },
+			[&](int) { if (SDL_SetRenderVSync(ren, cfg.vsync ? 0 : 1)) { cfg.vsync = !cfg.vsync; cfg_dirty = true; } } });
+		p.items.push_back({ "Frame limit", "Limit Smooth Motion's displayed pictures without changing game speed.",
+			[&] { return cfg.frame_limit < 0 ? std::string("Screen") : cfg.frame_limit == 0 ? std::string("Off") : std::to_string(cfg.frame_limit); },
+			[&](int d) {
+				static constexpr int limits[] = { -1, 0, 30, 60, 120, 144 };
+				const auto it = std::find(std::begin(limits), std::end(limits), cfg.frame_limit);
+				cfg.frame_limit = limits[wrap(int(it - std::begin(limits)) + d, int(std::size(limits)))];
+				cfg_dirty = true;
+			} });
 		p.items.push_back({ "Fight HUD", "Show or hide health bars, names and the timer during fights.",
 			[&] { return on_off(!cfg.hud_hidden); },
 			[&](int) { cfg.hud_hidden = !cfg.hud_hidden; cfg_dirty = true; } });
@@ -2847,7 +2863,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		// The picture: smooth motion's, between the last two frames, at every pass; else the newest frame's
 		const bool smooth = cfg.smooth && !ff;
 		const uint64_t bt = SDL_GetTicksNS();
-		smooth_budget = std::min(2.0, smooth_budget + double(bt - smooth_t) * (gov.smooth_off ? 60 : 120) / 1e9);
+		const double preferred_rate = cfg.frame_limit == 0 ? 1e6 : cfg.frame_limit < 0 ? std::min(screen_hz, 120.0) : cfg.frame_limit;
+		const double cap = gov.smooth_off ? std::min(60.0, preferred_rate) : preferred_rate;
+		smooth_budget = std::min(2.0, smooth_budget + double(bt - smooth_t) * cap / 1e9);
 		smooth_t = bt;
 		const bool unseen = !hidden && (SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
 		// (a screen no faster than the pictures' limit: a picture each refresh, its vsync the pace. By the budget alone a
@@ -2868,8 +2886,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			vsync_on = vs_now;
 		}
 		// (hidden, or vsync off: nothing paces the passes to the screen, a picture each pass was ~500 a second; as VF1's)
-		const bool every_refresh = !hidden && vsync_on && screen_hz <= (gov.smooth_off ? 60 : 120) * 1.05;
-		const bool draw = rec.on || new_frame || (smooth && !stopped && !unseen && (smooth_budget >= 1 || every_refresh)) || !first_shown;
+		const bool every_refresh = !hidden && vsync_on && screen_hz <= cap * 1.05;
+		const bool new_2d_due = new_frame && (!smooth || stopped || cap >= FRAME_HZ || smooth_budget >= 1);
+		const bool draw = rec.on || new_2d_due || (smooth && !stopped && !unseen && (smooth_budget >= 1 || every_refresh)) || !first_shown;
 		if (draw) {
 			smooth_budget = std::max(0.0, smooth_budget - 1);
 			t9.pictures++;
