@@ -127,6 +127,8 @@ private:
 	uint32_t visits = 0;           // nodes visited this scene
 	static constexpr uint32_t NODE_BUDGET = 200000;
 	void node_one(uint32_t addr);
+	// Suppress the 3D marker normally covered by the attract's FREE PLAY notice.
+	bool hide_attract_marker = false;
 	const float *matrix_base = nullptr;
 	const float *lod_table = nullptr;
 	uint32_t colour_table = 0;

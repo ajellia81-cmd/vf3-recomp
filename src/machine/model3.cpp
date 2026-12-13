@@ -1192,12 +1192,12 @@ int Model3::hide_free_play_text()
 		free_play_text.push_back({ a, was });
 	};
 	if (!is(0x7CACA, "PRESS START BUTTON   ") || !is(0x7CAE0, "     FREE PLAY       ") || !is(0x7CAF6, "CREDIT") ||
-		word(0x7CB50) != 0x4018 || word(0x4E9C0) != 0x4BFE4941)
+		word(0x7CB50) != 0x4018 || word(FREE_PLAY_DRAW_CALL) != 0x4BFE4941)
 		return 0;
 	const uint8_t spaces[21] = { ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ' };
 	const uint8_t nop[4] = { 0x60, 0x00, 0x00, 0x00 };
 	patch(0x7CAE0, spaces, sizeof spaces);
-	patch(0x4E9C0, nop, sizeof nop);
+	patch(FREE_PLAY_DRAW_CALL, nop, sizeof nop);
 	return int(free_play_text.size());
 }
 

@@ -135,6 +135,9 @@ void SceneBuilder::build(const m3::Model3 &board, Scene &scene)
 	static std::atomic<uint64_t> next_id{ 1 };
 	scene.id = next_id++;
 	visits = 0;
+	// Revision D's notice draw call, matching Model3::hide_free_play_text().
+	// Check the running program: a change in CROM isn't visible until boot copies it.
+	hide_attract_marker = board.peek32(m3::Model3::FREE_PLAY_DRAW_CALL) == 0x60000000;
 	if (rom_cache.size() > 20000)
 		rom_cache.clear();
 	if (dyn_cache.size() > 20000)
@@ -444,6 +447,11 @@ void SceneBuilder::draw_model(uint32_t addr)
 	} else {
 		m.meshes = parse(data, true);
 	}
+	// (the marker under the notice: parsed as ever, the vertices it leaves for the next model kept, then left out;
+	// only as known, one untextured triangle)
+	if (hide_attract_marker && (addr == 0x91CA78 || addr == 0x91CA8B) && m.meshes->size() == 1 &&
+		(*m.meshes)[0].verts.size() == 3 && !(*m.meshes)[0].textured)
+		return;
 	if (!m.meshes->empty())
 		vp->models.push_back(std::move(m));
 }

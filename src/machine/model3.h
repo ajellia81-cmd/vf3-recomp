@@ -150,6 +150,7 @@ public:
 	// it changed (2; 0: not the data known). show_free_play_text puts them back.
 	int hide_free_play_text();
 	void show_free_play_text();
+	static constexpr uint32_t FREE_PLAY_DRAW_CALL = 0x4E9C0;
 	std::vector<uint8_t> security;   // 128 KB, host-order words
 	std::vector<std::pair<size_t, std::vector<uint8_t>>> free_play_text;   // what hide_free_play_text replaced
 
