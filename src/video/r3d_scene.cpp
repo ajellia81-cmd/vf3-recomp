@@ -137,7 +137,11 @@ void SceneBuilder::build(const m3::Model3 &board, Scene &scene)
 	visits = 0;
 	// Revision D's notice draw call, matching Model3::hide_free_play_text().
 	// Check the running program: a change in CROM isn't visible until boot copies it.
-	hide_attract_marker = board.peek32(m3::Model3::FREE_PLAY_DRAW_CALL) == 0x60000000;
+	constexpr size_t call = m3::Model3::FREE_PLAY_DRAW_CALL;
+	uint32_t instruction = 0;
+	if (board.ram.size() >= call + sizeof(instruction))
+		std::memcpy(&instruction, board.ram.data() + call, sizeof(instruction));
+	hide_attract_marker = instruction == 0x60000000;
 	if (rom_cache.size() > 20000)
 		rom_cache.clear();
 	if (dyn_cache.size() > 20000)
