@@ -104,6 +104,7 @@
 #include "ios_fight_haptics.h"
 #endif
 #include "display_color.h"
+#include "present_rate.h"
 #include "controls.h"
 #include "sysinfo.h"
 #include "d3d11_map.h"
@@ -2508,6 +2509,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	// smooth motion, between the last two frames by the frame clock; else the newest frame's, once.
 	double frame_clock = 0, queue_avg = 0;
 	double screen_hz = 60;   // (looked at once a second, below)
+	double reported_hz = 60;
+	PresentRate present_rate("VF3_TEST_SCREEN_HZ");
 	bool vsync_on = true;    // (the renderer's vsync as it reports it, looked at with the refresh rate)
 	// A picture each refresh with smooth motion: the frame clock moves a refresh's time each pass, pulled a tenth of
 	// the way to the real clock (a real hitch, more than 2 refreshes off: taken whole). By the real clock, each
@@ -2849,11 +2852,12 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			const bool first_look = !screen_hz_t;
 			screen_hz_t = bt;
 			const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-			const double hz_now = dm && dm->refresh_rate > 0 ? dm->refresh_rate : 60.0;
-			if (hz_now != screen_hz || first_look) fprintf(stderr, "screen: %.2f Hz%s\n", hz_now, !hidden && hz_now <= 126 ? " (a picture each refresh)" : "");
-			screen_hz = hz_now;
+			const double hz_now = present_rate.said_hz(dm && dm->refresh_rate > 0 ? dm->refresh_rate : 60.0);
+			if (hz_now != reported_hz || first_look) fprintf(stderr, "screen: %.2f Hz%s\n", hz_now, !hidden && hz_now <= 126 ? " (a picture each refresh)" : "");
+			if (hz_now != reported_hz) { present_rate.reset(); reported_hz = hz_now; }
+			screen_hz = present_rate.rate(reported_hz);
 			int vs = 0;
-			const bool vs_now = SDL_GetRenderVSync(ren, &vs) && vs != 0;
+			const bool vs_now = present_rate.faked() || (SDL_GetRenderVSync(ren, &vs) && vs != 0);
 			if (vs_now != vsync_on || first_look) fprintf(stderr, "vsync: %s\n", vs_now ? "on" : "off (pictures by the budget, not a picture each refresh)");
 			vsync_on = vs_now;
 		}
@@ -2883,8 +2887,6 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			if (governs && now > gov.grace_until && !stopped && !ff && !unseen) {
 				gov.fixed_ms = gov.pictures ? gov.fixed_ms + (std::min(picture_fixed_ms, ms) - gov.fixed_ms) * 0.05 : std::min(picture_fixed_ms, ms);
 				gov.avg_ms = gov.pictures++ ? gov.avg_ms + (ms - gov.avg_ms) * 0.05 : ms;
-				const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-				const double screen_hz = dm && dm->refresh_rate > 0 ? std::min(240.0f, dm->refresh_rate) : 60.0;
 				const double hz = std::min(screen_hz, gov.smooth_off ? 60.0 : 120.0);   // (the pictures a second at most)
 				const double frame_ms = 1000.0 / FRAME_HZ, emu = gov.emu_ms;
 				// a picture each refresh (smooth) or each frame, with the game's frame: at 120 a second a game frame
@@ -2976,7 +2978,11 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			if (game_frame >= rec.to) running = false;
 		}
 		pass_work_ns = SDL_GetTicksNS() - pass_t0;
+		const uint64_t present_start = SDL_GetTicksNS();
 		SDL_RenderPresent(ren);
+		present_rate.sleep_after_present();
+		present_rate.after_present(present_start, reported_hz, vsync_on && !hidden && !unseen);
+		screen_hz = present_rate.rate(reported_hz);
 		{   // the governor's count of refreshes missed (above)
 			static uint64_t last_present = 0;
 			const uint64_t now_p = SDL_GetTicksNS();
