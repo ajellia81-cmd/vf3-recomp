@@ -445,6 +445,7 @@ struct settings
 	int ios_resolution=0, brightness=100;
 	int gamma = 100;
 	int hud_hidden = 0;
+	bool debug_mode = false;
 	bool haptic_enabled=true;
 	int haptic_strength=75, haptic_players=1;
 	int scale = 0, aspect = 0, volume = 100, renderer3d = 2;   // renderer3d: 0 the CPU, 1 the GPU, 2 Auto
@@ -497,6 +498,7 @@ struct settings
 		num("screen_filter", filter, 0, 2);
 		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,50,200);
 		num("hud_hidden", hud_hidden, 0, 1);
+		flag("debug_mode", debug_mode);
 		num("gamma", gamma, 50, 200);
 		flag("haptic_enabled",haptic_enabled); num("haptic_strength",haptic_strength,0,100); num("haptic_players",haptic_players,1,3);
 		num("crt_colours", crt_colours, 0, 5);
@@ -553,6 +555,7 @@ struct settings
 		if (graphics) fprintf(f, "graphics = %d\n", graphics);
 		fprintf(f,"ios_resolution = %d\nbrightness = %d\n",ios_resolution,brightness);
 		fprintf(f, "hud_hidden = %d\n", hud_hidden);
+		if (debug_mode) fprintf(f, "debug_mode = 1\n");
 		fprintf(f, "gamma = %d\n", gamma);
 		fprintf(f,"haptic_enabled = %d\n",int(haptic_enabled));
 		fprintf(f,"haptic_strength = %d\nhaptic_players = %d\n",haptic_strength,haptic_players);
@@ -1129,6 +1132,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	};
 	auto boot = [&] {
 		const auto boot_t0 = std::chrono::steady_clock::now();
+		board.debug_mode = cfg.debug_mode;
 		apply_play_style();
 		game.reset();
 		// The PC way plays free: the arcade's coin setting is kept (settings.ini's arcade_coins) before FREE PLAY
@@ -2190,9 +2194,17 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	// reads them as it starts: a change restarts it when the menu closes (as VF2's), if they differ from when their
 	// page opened (a value stepped there and back, or at its limit, doesn't).
 	std::vector<uint8_t> arcade_before;   // (empty: the page not opened since the menu last closed)
-	auto arcade_bytes = [&] { if (game.emu_thread.joinable()) game.job_wait(); return std::vector<uint8_t>(board.backup.begin() + 0x1E000, board.backup.begin() + 0x1E040); };
+	auto arcade_bytes = [&] {
+		if (game.emu_thread.joinable()) game.job_wait();
+		std::vector<uint8_t> settings(board.backup.begin() + 0x1E000, board.backup.begin() + 0x1E040);
+		settings.push_back(cfg.debug_mode);
+		return settings;
+	};
 	auto arcade_page = [&] {
 		menu_page p{ "Arcade settings: a change restarts the game when the menu closes", "", {} };
+		p.items.push_back({ "Debug mode", "Show the original cabinet's debug display. Changing it restarts the game.",
+			[&] { return on_off(cfg.debug_mode); },
+			[&](int) { cfg.debug_mode = !cfg.debug_mode; cfg_dirty = true; } });
 		auto at = [&](int o) -> uint8_t & { return board.backup[0x1E000 + size_t(o)]; };
 		auto choice = [&](const char *label, const char *help, int o, int lo, int hi, std::function<std::string(int)> name) {
 			p.items.push_back({ label, help,

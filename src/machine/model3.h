@@ -191,6 +191,7 @@ public:
 	// a frame in two halves (the host's smooth motion: each half in its own picture's time): the vertical blank and
 	// lines 0-191, then lines 192-383
 	void run_frame_start();
+	bool debug_mode = false;
 	void run_frame_end();
 	void run_lines(unsigned from, unsigned to);
 	uint32_t flip_line_ = 0;   // (read at the frame's start, as one loop did)

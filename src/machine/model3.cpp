@@ -466,6 +466,7 @@ void Model3::run_lines(unsigned from, unsigned to)
 
 void Model3::run_frame_start()
 {
+	if (debug_mode) write32(0x102400, read32(0x102400) | 0x200000);
 #if defined(VF3_IOS)
 	combat_feedback.tick(frame);
 #endif
@@ -632,7 +633,7 @@ uint8_t Model3::read_inputs(unsigned reg)
 	}
 	case 0x10: return outputs[0];
 	case 0x14: return outputs[1];
-	case 0x18: return 0x7F;
+	case 0x18: return debug_mode ? 0x3F : 0x7F;
 	case 0x2C: return serial1;
 	case 0x30: return serial2;
 	case 0x34: return 0;
