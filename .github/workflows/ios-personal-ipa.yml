@@ -120,3 +120,4 @@ jobs:
           retention-days: 3
           compression-level: 0
 # Trigger current ios-port IPA build.
+# 2026-12-13: package the current offline iOS port for personal testing.
