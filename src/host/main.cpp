@@ -443,6 +443,7 @@ struct settings
 	bool upgraded = false;   // (an upgrade made as it was read: saved at once)
 	bool pads_swapped=false;
 	int ios_resolution=0, brightness=100;
+	int gamma = 100;
 	int hud_hidden = 0;
 	bool haptic_enabled=true;
 	int haptic_strength=75, haptic_players=1;
@@ -496,6 +497,7 @@ struct settings
 		num("screen_filter", filter, 0, 2);
 		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,50,200);
 		num("hud_hidden", hud_hidden, 0, 1);
+		num("gamma", gamma, 50, 200);
 		flag("haptic_enabled",haptic_enabled); num("haptic_strength",haptic_strength,0,100); num("haptic_players",haptic_players,1,3);
 		num("crt_colours", crt_colours, 0, 5);
 		num("graphics", graphics, 0, 1);
@@ -551,6 +553,7 @@ struct settings
 		if (graphics) fprintf(f, "graphics = %d\n", graphics);
 		fprintf(f,"ios_resolution = %d\nbrightness = %d\n",ios_resolution,brightness);
 		fprintf(f, "hud_hidden = %d\n", hud_hidden);
+		fprintf(f, "gamma = %d\n", gamma);
 		fprintf(f,"haptic_enabled = %d\n",int(haptic_enabled));
 		fprintf(f,"haptic_strength = %d\nhaptic_players = %d\n",haptic_strength,haptic_players);
 		fprintf(f, "screen_filter = %d\nantialiasing = %d\nmusic_volume = %d\neffects_volume = %d\narcade_coins = %d\nframe_timings = %d\n", filter, aa, music, effects, arcade_coin, int(timings));
@@ -1784,15 +1787,16 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	SDL_GPURenderState *crt_state = nullptr;
 	SDL_GPUShader *crt_shader = nullptr;
 	SDL_Texture *crt_tex = nullptr;
-	int crt_tex_w = 0, crt_tex_h = 0, crt_set = -1;
+	int crt_tex_w = 0, crt_tex_h = 0, crt_set = -1, crt_gamma = -1;
 	bool crt_failed = false;
+	auto crt_adjusted = [&] { return cfg.crt_colours || cfg.gamma != 100; };
 	// the texture to put the picture together in, the CRT colours on (null: straight into the window)
 	auto crt_target = [&]() -> SDL_Texture * {
 		#if defined(VF3_IOS)
-		const bool want_crt=cfg.crt_colours && !crt_failed;
+		const bool want_crt=crt_adjusted() && !crt_failed;
 		if (!want_crt && cfg.ios_resolution && cfg.brightness==100) return nullptr;
 #else
-		const bool want_crt=cfg.crt_colours && !crt_failed;
+		const bool want_crt=crt_adjusted() && !crt_failed;
 		if(!want_crt) return nullptr;
 #endif
 		if (want_crt && !crt_state) {
@@ -1807,11 +1811,13 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				return nullptr;
 			}
 		}
-		if (want_crt && crt_set != cfg.crt_colours) {
+		if (want_crt && crt_state && (crt_set != cfg.crt_colours || crt_gamma != cfg.gamma)) {
 			const crt_colours &c = CRT_COLOURS[cfg.crt_colours];
-			const float u[12] = { c.m[0], c.m[1], c.m[2], c.gamma, c.m[3], c.m[4], c.m[5], 0, c.m[6], c.m[7], c.m[8], 0 };
+			const float gamma = cfg.gamma == 100 ? c.gamma : (c.gamma > 0 ? c.gamma : 2.2f) / (cfg.gamma / 100.0f);
+			const float u[12] = { c.m[0], c.m[1], c.m[2], gamma, c.m[3], c.m[4], c.m[5], 0, c.m[6], c.m[7], c.m[8], 0 };
 			SDL_SetGPURenderStateFragmentUniforms(crt_state, 0, u, sizeof u);
 			crt_set = cfg.crt_colours;
+			crt_gamma = cfg.gamma;
 		}
 		int pw = 0, ph = 0;
 		SDL_GetRenderOutputSize(ren, &pw, &ph);
@@ -1858,7 +1864,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			SDL_RenderTexture(ren, tex_above, nullptr, &mid);
 		if (crt) {
 			SDL_SetRenderTarget(ren, nullptr);
-			SDL_SetGPURenderState(ren, cfg.crt_colours && !crt_failed ? crt_state : nullptr);
+			SDL_SetGPURenderState(ren, crt_adjusted() && !crt_failed ? crt_state : nullptr);
 			#if defined(VF3_IOS)
 			if(!cfg.ios_resolution) prepare_game_view(ren,2868,1320);
 #endif
@@ -2073,6 +2079,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			[&](int d) { set_scale(chosen_scale() + d); } });
 #endif
 		p.items.push_back({ "Brightness", "100% preserves the original picture; higher values brighten it before clipping.", [&]{return std::to_string(cfg.brightness)+"%";}, [&](int d){cfg.brightness=std::clamp(cfg.brightness+5*d,50,200);cfg_dirty=true;} });
+		p.items.push_back({ "Gamma", "Higher gamma lifts midtones without changing black or white. 100% is the original.",
+			[&] { return std::to_string(cfg.gamma) + "%" + (cfg.gamma != 100 && crt_failed ? " (unavailable)" : ""); },
+			[&](int d) { cfg.gamma = std::clamp(cfg.gamma + 5 * d, 50, 200); cfg_dirty = true; } });
 		p.items.push_back({ "Antialiasing",
 			"Smooths jagged edges on the 3D: 2x and 3x draw it twice or three times as large each way and average it down. Cleaner, but four or nine times the work.",
 			[&] {
