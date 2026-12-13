@@ -292,12 +292,12 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 			st.start_seq = 0;
 		};
 		for (int a = 0; a < C_START; a++)
-			if (key(ctl[p].key[a])) act(a);
+			if ((key(ctl[p].key[a]) || key(ctl[p].key2[a]))) act(a);
 #if defined(VF3_IOS)
 		for(int a=0;a<C_START;++a) if(ios.down[p][a]) act(a);
 		if(ios.menu_pressed) hk=hotkey::menu;
 #endif
-		const bool kstart = key(ctl[p].key[C_START])
+		const bool kstart = (key(ctl[p].key[C_START]) || key(ctl[p].key2[C_START]))
 #if defined(VF3_IOS)
 			|| ios.down[p][C_START]
 #endif
@@ -305,7 +305,7 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 		bool start_held = kstart;   // (held, as the cabinet's: a character chosen with Start held is in the 2P outfit)
 		if (kstart && !key_start_was[p]) press_start();
 		key_start_was[p] = kstart;
-		const bool kcoin = key(ctl[p].key[C_COIN])
+		const bool kcoin = (key(ctl[p].key[C_COIN]) || key(ctl[p].key2[C_COIN]))
 #if defined(VF3_IOS)
 			|| ios.down[p][C_COIN]
 #endif
@@ -313,7 +313,7 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 		if (kcoin && !key_coin_was[p] && !g_pc_mode) st.coin_frames = 6;
 		key_coin_was[p] = kcoin;
 		// a key set as Menu opens it too (Esc always does)
-		const bool kmenu = key(ctl[p].key[C_MENU]);
+		const bool kmenu = (key(ctl[p].key[C_MENU]) || key(ctl[p].key2[C_MENU]));
 		if (kmenu && !key_menu_was[p]) hk = hotkey::menu;
 		key_menu_was[p] = kmenu;
 		if (SDL_Gamepad *gp = pads[p]) {
@@ -321,13 +321,13 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 			const int lx = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY);
 			const int dead = 12000;
 			const bool back = btn(SDL_GAMEPAD_BUTTON_BACK);
-			const bool start = player_controls::pad_down(gp, ctl[p].pad[C_START]);
+			const bool start = ctl[p].pad_either(gp, C_START);
 			// Coin and Menu on View are its tap (below), so View + LB and the like stay hotkeys
 			const int coin_code = ctl[p].pad[C_COIN], menu_code = ctl[p].pad[C_MENU];
-			const bool pcoin = coin_code != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, coin_code);
+			const bool pcoin = (coin_code != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, coin_code)) || (ctl[p].pad2[C_COIN] != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, ctl[p].pad2[C_COIN]));
 			if (pcoin && !pad_coin_was[p] && !g_pc_mode) st.coin_frames = 6;
 			pad_coin_was[p] = pcoin;
-			const bool pmenu = menu_code != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, menu_code);
+			const bool pmenu = (menu_code != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, menu_code)) || (ctl[p].pad2[C_MENU] != SDL_GAMEPAD_BUTTON_BACK && player_controls::pad_down(gp, ctl[p].pad2[C_MENU]));
 			if (pmenu && !st.menu_was && !back) hk = hotkey::menu;   // (View held: LB and RB are its hotkeys)
 			st.menu_was = pmenu;
 			// L3 + R3 and the touchpad click (a PlayStation pad's) always open the menu as well, so a
@@ -336,7 +336,7 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 			if (sticks && !st.sticks_was) hk = hotkey::menu;
 			st.sticks_was = sticks;
 			bool touch_bound = false;
-			for (int a = C_GUARD; a < C_COUNT; a++) touch_bound |= ctl[p].pad[a] == SDL_GAMEPAD_BUTTON_TOUCHPAD;
+			for (int a = C_GUARD; a < C_COUNT; a++) touch_bound |= ctl[p].pad[a] == SDL_GAMEPAD_BUTTON_TOUCHPAD || ctl[p].pad2[a] == SDL_GAMEPAD_BUTTON_TOUCHPAD;
 			const bool touch = !touch_bound && btn(SDL_GAMEPAD_BUTTON_TOUCHPAD);
 			if (touch && !st.touch_was) hk = hotkey::menu;
 			st.touch_was = touch;
@@ -354,7 +354,7 @@ hotkey read_inputs(m3::Controls &c, SDL_Gamepad *pads[2], pad_state ps[2], const
 				lb_was[p] = lb; rb_was[p] = rb;
 			} else {
 				for (int a = C_GUARD; a < C_START; a++)
-					if (player_controls::pad_down(gp, ctl[p].pad[a])) act(a);
+					if (ctl[p].pad_either(gp, a)) act(a);
 				if (start && !st.start_was) press_start();
 				start_held |= start;
 			}
@@ -2272,65 +2272,71 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		cfg_dirty = true;
 		open_pads();
 	};
-	auto keys_page = [&](int p) {
-		menu_page pg{ p ? "Player 2 keyboard" : "Player 1 keyboard", "", {} };
+	auto key_of = [&](int p, int slot, int a) -> SDL_Scancode & { return slot ? cfg.ctl[p].key2[a] : cfg.ctl[p].key[a]; };
+	auto pad_of = [&](int p, int slot, int a) -> int & { return slot ? cfg.ctl[p].pad2[a] : cfg.ctl[p].pad[a]; };
+	auto keys_page = [&](int p, int slot) {
+		menu_page pg{ slot ? "Second keys" : (p ? "Player 2 keyboard" : "Player 1 keyboard"), "", {} };
 		for (int a = 0; a < C_COUNT; a++)
 			pg.items.push_back({ CONTROL_NAMES[a], std::string(a == C_COIN ? "A coin for this player in Arcade mode (a cabinet's coin slot). "
 													: a == C_MENU ? "Opens this menu (as Esc always does): for a cabinet's button. " : "") +
 					"Select, then press the key to use. Delete clears it.",
-				[&, p, a] { return key_name(cfg.ctl[p].key[a]); }, {},
-				[&, p, a] {
+				[&, p, slot, a] { return key_name(key_of(p, slot, a)); }, {},
+				[&, p, slot, a] {
 					menu.capture(std::string("Press a key for ") + CONTROL_NAMES[a] + (p ? " (player 2)" : " (player 1)") +
 								 ". Backspace or Delete clears it, Esc keeps it.",
-						[&, p, a](const SDL_Event &e) {
+						[&, p, slot, a](const SDL_Event &e) {
 							if (e.type != SDL_EVENT_KEY_DOWN) return false;
 							const SDL_Scancode k = e.key.scancode == SDL_SCANCODE_BACKSPACE || e.key.scancode == SDL_SCANCODE_DELETE ? SDL_SCANCODE_UNKNOWN : e.key.scancode;
 							static const SDL_Scancode RESERVED[] = { SDL_SCANCODE_P, SDL_SCANCODE_TAB, SDL_SCANCODE_F3,
 								SDL_SCANCODE_F5, SDL_SCANCODE_F9, SDL_SCANCODE_F6, SDL_SCANCODE_F11, SDL_SCANCODE_F12 };
 							for (SDL_Scancode r : RESERVED) if (k == r) return false;
 							for (const auto &sk : SYS_KEYS) if (k == sk.key) return false;
-							if (k) for (auto &c : cfg.ctl) for (auto &x : c.key) if (x == k) x = SDL_SCANCODE_UNKNOWN;
-							cfg.ctl[p].key[a] = k;
+							if (k) for (auto &c : cfg.ctl) for (auto *keys : { c.key, c.key2 })
+								for (int j = 0; j < C_COUNT; ++j) if (keys[j] == k) keys[j] = SDL_SCANCODE_UNKNOWN;
+							key_of(p, slot, a) = k;
 							cfg_dirty = true;
 							return true;
 						});
-				}, false, [&, p, a] { cfg.ctl[p].key[a] = SDL_SCANCODE_UNKNOWN; cfg_dirty = true; } });
+				}, false, [&, p, slot, a] { key_of(p, slot, a) = SDL_SCANCODE_UNKNOWN; cfg_dirty = true; } });
 		pg.items.push_back(back_item());
 		return pg;
 	};
-	auto pad_buttons_page = [&](int p) {
-		menu_page pg{ p ? "Player 2 pad buttons" : "Player 1 pad buttons", "", {} };
+	auto pad_buttons_page = [&](int p, int slot) {
+		menu_page pg{ slot ? "Second pad buttons" : (p ? "Player 2 pad buttons" : "Player 1 pad buttons"), "", {} };
 		for (int a = C_GUARD; a < C_COUNT; a++)
 			pg.items.push_back({ CONTROL_NAMES[a], std::string(a == C_COIN ? "A coin for this player in Arcade mode (a cabinet's coin slot). "
 												   : a == C_MENU ? "Opens this menu. L3 + R3 and the touchpad click (when it isn't set to something else) always do too, and Esc on a keyboard. " : "") +
 												   "Select, then press the button (or trigger) to use. Y (or Delete) clears it. "
 												   "The d-pad and left stick always move.",
-				[&, p, a] { return player_controls::pad_label(cfg.ctl[p].pad[a]); }, {},
-				[&, p, a] {
+				[&, p, slot, a] { return player_controls::pad_label(pad_of(p, slot, a)); }, {},
+				[&, p, slot, a] {
 					menu.capture(std::string("Press a pad button for ") + CONTROL_NAMES[a] + (p ? " (player 2)" : " (player 1)") +
-								 (a >= C_COIN ? ". Esc keeps it; Delete clears it." : ". View or Esc keeps it; Delete clears it."),
-						[&, p, a](const SDL_Event &e) {
+								 (a >= C_COIN && !slot ? ". Esc keeps it; Delete clears it." : ". View or Esc keeps it; Delete clears it."),
+						[&, p, slot, a](const SDL_Event &e) {
 							int code = PAD_NONE;
 							if (e.type == SDL_EVENT_KEY_DOWN) {
 								if (e.key.scancode != SDL_SCANCODE_DELETE && e.key.scancode != SDL_SCANCODE_BACKSPACE) return false;
-								cfg.ctl[p].pad[a] = PAD_NONE;
+								pad_of(p, slot, a) = PAD_NONE;
 								cfg_dirty = true;
 								return true;
 							}
 							if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
 								// View: keep it (View is for the menu's hotkeys, not moves), unless it's for Coin or Menu
-								if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK && a < C_COIN) return true;
+								if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK && (slot || a < C_COIN)) return true;
 								code = e.gbutton.button;
 							} else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.value > 16000 &&
 									   (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER))
 								code = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? PAD_LT : PAD_RT;
 							else return false;
-							for (int b = C_GUARD; b < C_COUNT; b++) if (cfg.ctl[p].pad[b] == code) cfg.ctl[p].pad[b] = PAD_NONE;
-							cfg.ctl[p].pad[a] = code;
+							for (int b = C_GUARD; b < C_COUNT; b++) {
+								if (cfg.ctl[p].pad[b] == code) cfg.ctl[p].pad[b] = PAD_NONE;
+								if (cfg.ctl[p].pad2[b] == code) cfg.ctl[p].pad2[b] = PAD_NONE;
+							}
+							pad_of(p, slot, a) = code;
 							cfg_dirty = true;
 							return true;
 						});
-				}, false, [&, p, a] { cfg.ctl[p].pad[a] = PAD_NONE; cfg_dirty = true; } });
+				}, false, [&, p, slot, a] { pad_of(p, slot, a) = PAD_NONE; cfg_dirty = true; } });
 		pg.items.push_back(back_item());
 		return pg;
 	};
@@ -2338,14 +2344,17 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		menu_page pg{ p ? "Player 2" : "Player 1", "", {} };
 		pg.items.push_back({ "Pad", "Which controller this player uses: any free one, a particular one, or none.",
 							 [&, p] { return pad_name(p); }, [&, p](int d) { cycle_pad(p, d); } });
-		pg.items.push_back({ "Keyboard", "Change this player's keys.", {}, {}, [&, p] { menu.push(keys_page(p)); } });
+		pg.items.push_back({ "Keyboard", "Change this player's keys.", {}, {}, [&, p] { menu.push(keys_page(p, 0)); } });
 		pg.items.push_back({ "Pad buttons", "Change which buttons guard, punch, kick, escape, do the combinations, start, add a coin and open the menu.",
-							 {}, {}, [&, p] { menu.push(pad_buttons_page(p)); } });
+							 {}, {}, [&, p] { menu.push(pad_buttons_page(p, 0)); } });
+		pg.items.push_back({ "Second keys", "Assign a second key for each action.", {}, {}, [&, p] { menu.push(keys_page(p, 1)); } });
+		pg.items.push_back({ "Second pad buttons", "Assign a second button for each action.", {}, {}, [&, p] { menu.push(pad_buttons_page(p, 1)); } });
 		pg.items.push_back({ "Reset to defaults", "Put this player's keys and buttons back as they were.", {}, {},
 							 [&, p] {
 								 cfg.ctl[p] = player_controls::defaults(p);
 								 for (auto k : cfg.ctl[p].key)
-									 if (k) for (auto &x : cfg.ctl[1 - p].key) if (x == k) x = SDL_SCANCODE_UNKNOWN;
+									 if (k) for (auto *keys : { cfg.ctl[1 - p].key, cfg.ctl[1 - p].key2 })
+										 for (int j = 0; j < C_COUNT; ++j) if (keys[j] == k) keys[j] = SDL_SCANCODE_UNKNOWN;
 								 cfg_dirty = true;
 								 open_pads();
 							 } });
@@ -2578,7 +2587,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			auto fullscreen_key = [&](const SDL_KeyboardEvent &k) {
 				if (k.scancode == SDL_SCANCODE_RETURN && (k.mod & SDL_KMOD_ALT)) return true;
 				if (k.scancode != SDL_SCANCODE_F || (k.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return false;
-				for (const auto &c : cfg.ctl) for (SDL_Scancode sc : c.key) if (sc == SDL_SCANCODE_F) return false;
+				for (const auto &c : cfg.ctl) for (const auto *keys : { c.key, c.key2 })
+					for (int j = 0; j < C_COUNT; ++j) if (keys[j] == SDL_SCANCODE_F) return false;
 				return true;
 			};
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && fullscreen_key(e.key)) {
