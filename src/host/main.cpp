@@ -714,7 +714,7 @@ struct Game
 	int newest = 0;
 	bool have_prev = false;
 	std::vector<uint32_t> below = std::vector<uint32_t>(video::W * video::H), above = std::vector<uint32_t>(video::W * video::H);
-	std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::H);   // (widescreen's: tilegen.h)
+	std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::HT);
 	bool full_3d = false;
 	video::TileGen::Scroll prev_scroll;   // the frame before's (for bg_dx, bg_dy)
 	std::vector<uint32_t> prev_below;
@@ -852,7 +852,7 @@ struct Game
 		builder.build(board, scene[newest]);
 		have_prev = frame > 1;
 		tiles.aligned(below, above);
-		tiles.aligned_wide(below_wide);
+		tiles.aligned_tall(below_wide);
 		bg_moved = video::TileGen::scrolled(prev_scroll, tiles.scroll, prev_below, below, bg_dx, bg_dy) && have_prev;
 		prev_scroll = tiles.scroll;
 		prev_below = below;
@@ -862,6 +862,11 @@ struct Game
 		bool full = false;   // (the 3D drawn full width: a stage; a close-up's or a title's 3D isn't)
 		for (auto &v : scene[newest].viewports) full |= v.full_screen && !v.models.empty();
 		full_3d = full;
+		if (full) {
+			const float s0 = (bg_moved ? bg_dy : 0.f) - sky.at_y(0), s1 = -sky.at_y(1);
+			auto reach = [](float v) { return v > 0.01f ? std::min(video::EY, int(std::ceil(v)) + 2) : 0; };
+			tiles.sky_past(board, reach(std::max(s0, s1)), reach(-std::min(s0, s1)), below_wide);
+		}
 	}
 	const video::Scene &cur() const { return scene[newest]; }
 	const video::Scene &prev() const { return scene[newest ^ 1]; }
@@ -876,7 +881,7 @@ struct Game
 		bool have_prev = false, full_3d = false, bg_moved = false, fight_screen = false;
 		float bg_dx = 0, bg_dy = 0;
 		std::vector<uint32_t> below = std::vector<uint32_t>(video::W * video::H), above = std::vector<uint32_t>(video::W * video::H);
-		std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::H);
+		std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::HT);
 		video::SkyLead sky;
 		std::vector<uint16_t> tex;
 		std::vector<m3::Model3::TexUpload> uploads;   // (the areas changed since a renderer last took them)
@@ -1419,12 +1424,12 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	struct { uint64_t t0 = 0; int pictures = 0, frames = 0; double draw_ms = 0, emu_ms = 0, upload_ms = 0, gpu_ms = 0, stopped_s = 0; int slow[4] = {}; double slow_work_ms = 0, prep_ms = 0, g3_wall_ms = 0, interp_ms = 0; } pace;   // (slow: passes over 1.5 refreshes, by what they ran: nothing but a picture, a frame's first half, its second, a whole frame)
 	uint64_t between_n = 0, cut_n = 0;   // smooth motion's pictures between frames, and those shown as the frame (a cut)
 	int tex_w = 0, tex_h = 0;
-	auto make_2d = [&](SDL_Texture *&t, int w) {
-		t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, video::H);
+	auto make_2d = [&](SDL_Texture *&t, int w, int h = video::H) {
+		t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h);
 		SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
 		SDL_SetTextureScaleMode(t, SDL_SCALEMODE_NEAREST);
 	};
-	make_2d(tex_below, video::WW);
+	make_2d(tex_below, video::WW, video::HT);
 	SDL_SetTextureScaleMode(tex_below, cfg.smooth_bg ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 	video::Raster::arcade_lod = !cfg.sharp_textures;
 	make_2d(tex_above, video::W);
@@ -1436,9 +1441,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		if (d3d11_map(t, &p, &pitch)) { write(static_cast<uint8_t *>(p), size_t(pitch)); d3d11_unmap(t); }
 		else if (SDL_LockTexture(t, nullptr, &p, &pitch)) { write(static_cast<uint8_t *>(p), size_t(pitch)); SDL_UnlockTexture(t); }
 	};
-	auto send_2d = [&](SDL_Texture *t, const std::vector<uint32_t> &src, int w) {
+	auto send_2d = [&](SDL_Texture *t, const std::vector<uint32_t> &src, int w, int h = video::H) {
 		send(t, [&](uint8_t *p, size_t pitch) {
-			for (int y = 0; y < video::H; y++) memcpy(p + size_t(y) * pitch, src.data() + size_t(y) * w, size_t(w) * 4);
+			for (int y = 0; y < h; y++) memcpy(p + size_t(y) * pitch, src.data() + size_t(y) * w, size_t(w) * 4);
 		});
 	};
 	// the 3D's size: 384 lines a scale, as wide as the picture's shape
@@ -1658,7 +1663,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				}
 			}
 			const uint64_t tu = SDL_GetTicksNS();
-			send_2d(tex_below, game.view.below_wide, video::WW);
+			send_2d(tex_below, game.view.below_wide, video::WW, video::HT);
 			send_2d(tex_above, game.view.above, video::W);
 			pace.upload_ms += double(SDL_GetTicksNS() - tu) / 1e6;
 		}
@@ -1685,9 +1690,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		const float l = sky_wide ? (all.x - mid.x) / k : 0.0f, r = sky_wide ? (all.x + all.w - mid.x) / k : float(video::W);
 		const float u0 = std::max(video::EXT + l - bg_shift_x, 0.0f), u1 = std::min(video::EXT + r - bg_shift_x, float(video::WW));
 		const float x0 = mid.x + l * k, x1 = mid.x + r * k;
-		// Moved down by bg_shift_y (or up): the band it leaves at the top (or bottom) its edge row's, carried on (the
-		// sky's: a camera tilting fast, a jump attack's, moved it further than the 12 rows that were stretched to cover
-		// it, and left a bar of black)
+		// Use the game's backdrop above and below the normal view; stretch only beyond its extended texture.
 		const float sy = std::clamp(bg_shift_y, -float(video::H) + 1, float(video::H) - 1);
 		auto band = [&](float v0, float v1, float d0, float d1) {
 			if (v1 - v0 < 0.01f || d1 - d0 < 0.01f) return;
@@ -1695,13 +1698,11 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			const SDL_FRect dst = { x0, mid.y + d0 * ky, x1 - x0, (d1 - d0) * ky };
 			SDL_RenderTexture(ren, tex_below, &src, &dst);
 		};
-		if (sy > 0) {
-			band(0, 1, 0, sy);
-			band(0, float(video::H) - sy, sy, float(video::H));
-		} else {
-			band(-sy, float(video::H), 0, float(video::H) + sy);
-			band(float(video::H) - 1, float(video::H), float(video::H) + sy, float(video::H));
-		}
+		const float first = video::EY - sy, last = first + video::H;
+		const float top = std::max(0.f, first), bottom = std::min(float(video::HT), last);
+		if (first < 0) band(0, 1, 0, -first);
+		band(top, bottom, top - first, bottom - first);
+		if (last > video::HT) band(video::HT - 1, video::HT, video::HT - first, video::H);
 	};
 	// Screen filters (as VF2's): a picture of the monitor's glass multiplied over the game's, at the window's own
 	// pixels (made again when the picture's size changes). Scanlines darkens between the arcade's 384 lines; CRT adds
@@ -2509,7 +2510,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		if (g3.tex) { SDL_DestroyTexture(g3.tex); g3.tex = nullptr; g3.w = g3.h = 0; }
 		SDL_DestroyTexture(tex_below);
 		SDL_DestroyTexture(tex_above);
-		make_2d(tex_below, video::WW);
+		make_2d(tex_below, video::WW, video::HT);
 		SDL_SetTextureScaleMode(tex_below, cfg.smooth_bg ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 		make_2d(tex_above, video::W);
 		if (glass) { SDL_DestroyTexture(glass); glass = nullptr; glass_w = glass_h = 0; }
