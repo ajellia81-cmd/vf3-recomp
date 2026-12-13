@@ -1677,7 +1677,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	// 4:3 screen's edges (tilegen.h); stretched only past the widened layer's own edges (wider than about 2.6:1).
 	// Else 4:3.
 	auto draw_below = [&](const SDL_FRect &all, const SDL_FRect &mid) {
-		const float k = mid.w / video::W;
+		const float k = mid.w / video::W, ky = mid.h / video::H;
 		// the picture's sides, in the layer's pixels from the 4:3 screen's left
 		const float l = sky_wide ? (all.x - mid.x) / k : 0.0f, r = sky_wide ? (all.x + all.w - mid.x) / k : float(video::W);
 		const float u0 = std::max(video::EXT + l - bg_shift_x, 0.0f), u1 = std::min(video::EXT + r - bg_shift_x, float(video::WW));
@@ -1689,7 +1689,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		auto band = [&](float v0, float v1, float d0, float d1) {
 			if (v1 - v0 < 0.01f || d1 - d0 < 0.01f) return;
 			const SDL_FRect src = { u0, v0, u1 - u0, v1 - v0 };
-			const SDL_FRect dst = { x0, mid.y + d0 * k, x1 - x0, (d1 - d0) * k };
+			const SDL_FRect dst = { x0, mid.y + d0 * ky, x1 - x0, (d1 - d0) * ky };
 			SDL_RenderTexture(ren, tex_below, &src, &dst);
 		};
 		if (sy > 0) {
