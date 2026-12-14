@@ -39,7 +39,7 @@ jobs:
           printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$tools/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$tools/xcodegen.zip" -d "$tools"
           test -d "$tools/xcodegen/share/xcodegen/SettingPresets"
-          xcrun lipo -verify_arch x86_64 "$tools/xcodegen/bin/xcodegen"
+          xcrun lipo -archs "$tools/xcodegen/bin/xcodegen" | tr ' ' '\n' | grep -Fx x86_64
           "$tools/xcodegen/bin/xcodegen" --version | grep -F '2.49.0'
           printf '%s\n' "$tools/xcodegen/bin" >> "$GITHUB_PATH"
           curl --fail --silent --show-error --location --retry 2 -o "$tools/host-sdl.tar.gz" \
@@ -54,7 +54,7 @@ jobs:
           cmake --build "$tools/host-sdl-build" --parallel 3
           cmake --install "$tools/host-sdl-build"
           test -r "$tools/host-sdl/include/SDL3/SDL.h"
-          xcrun lipo -verify_arch x86_64 "$tools/host-sdl/lib/libSDL3.dylib"
+          xcrun lipo -archs "$tools/host-sdl/lib/libSDL3.dylib" | tr ' ' '\n' | grep -Fx x86_64
           printf 'VF_HOST_SDL=%s\n' "$tools/host-sdl" >> "$GITHUB_ENV"
       - name: Prepare redistributable libraries only without cache storage
         timeout-minutes: 30
