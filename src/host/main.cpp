@@ -109,6 +109,7 @@
 #include "ios_fight_haptics.h"
 #endif
 #include "display_color.h"
+#include "crt_colour_params.h"
 #include "present_rate.h"
 #include "controls.h"
 #include "sysinfo.h"
@@ -509,7 +510,7 @@ struct settings
 		flag("background_filter", smooth_bg);   // (VF1's and VF2's name)
 		flag("sharp_textures", sharp_textures);
 		num("screen_filter", filter, 0, 2);
-		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,50,200);
+		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,crt_colour::BRIGHT_MIN,crt_colour::BRIGHT_MAX);
 		num("hud_hidden", hud_hidden, 0, 1);
 		bool legacy_korean = false;
   flag("korean_menu", legacy_korean);
@@ -520,7 +521,7 @@ struct settings
 		flag("dural_select", dural_select);
 		flag("wide_select_fills", wide_select_fills);
 		flag("debug_mode", debug_mode);
-		num("gamma", gamma, 50, 200);
+		num("gamma", gamma, crt_colour::GAMMA_MIN, crt_colour::GAMMA_MAX);
 		num("frame_limit", frame_limit, -1, 144);
 		flag("vsync", vsync);
 		flag("haptic_enabled",haptic_enabled); num("haptic_strength",haptic_strength,0,100); num("haptic_players",haptic_players,1,3);
@@ -1275,7 +1276,13 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	if (const char *e = getenv("VF3_3D")) r3d_mode = !strcmp(e, "gpu") ? R3D_GPU : !strcmp(e, "auto") ? R3D_AUTO : R3D_CPU;
 	SDL_Renderer *ren = nullptr;
 	auto failed_before = [&](const char *d) { return (" " + cfg.gpu3d_failed + " ").find(std::string(" ") + d + " ") != std::string::npos; };
-	if (r3d_mode != R3D_CPU && !getenv("SDL_RENDER_DRIVER")) {
+#if defined(VF3_IOS)
+	// Allow CPU Real3D to share the same GPU compositor and postprocessing as GPU Real3D.
+	const bool prefer_gpu_compositor = true;
+#else
+	const bool prefer_gpu_compositor = r3d_mode != R3D_CPU;
+#endif
+	if (prefer_gpu_compositor && !getenv("SDL_RENDER_DRIVER")) {
 		// (as VF2's: a marker left while the renderer starts, there next time if it crashed then, so SDL's usual
 		// renderer and the CPU's 3D, said so; deleting gpu-start.crashed tries again. CRT Emudriver, the modified
 		// AMD driver arcade cabinets use, crashes there: not tried at all.)
@@ -1916,7 +1923,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	// sRGB's curve out. On SDL's GPU renderer only (its custom render state): not on SDL's other renderers.
 	struct crt_colours { const char *name; float gamma; float m[9]; };   // (gamma 0: sRGB's curve)
 	static const crt_colours CRT_COLOURS[] = {
-		{ "Off", 0, {} },
+		{ "Off", 0, { 1, 0, 0, 0, 1, 0, 0, 0, 1 } },
 		{ "Sega arcade (ARI, 9300 K)", 2.5f, { 1.3272128f, -0.3802109f, -0.1003608f, -0.0241849f, 0.9544506f, 0.0807359f, -0.0239586f, -0.0409736f, 1.4076564f } },
 		{ "Sony PVM-20M2U (9300 K)", 2.25f, { 0.9241392f, -0.0690701f, -0.0084279f, 0.0231962f, 0.9729222f, 0.0148832f, -0.0054876f, 0.0098221f, 1.3383897f } },
 		{ "BT.601 NTSC (9300 K, Japan)", 0, { 0.7822491f, 0.0506169f, 0.0137752f, 0.0147969f, 0.9741745f, 0.0220302f, -0.0013501f, -0.0044077f, 1.3484820f } },
@@ -1927,14 +1934,14 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	SDL_GPURenderState *crt_state = nullptr;
 	SDL_GPUShader *crt_shader = nullptr;
 	SDL_Texture *crt_tex = nullptr;
-	int crt_tex_w = 0, crt_tex_h = 0, crt_set = -1, crt_gamma = -1;
+	int crt_tex_w = 0, crt_tex_h = 0, crt_set = -1, crt_gamma = -1, crt_brightness = -1;
 	bool crt_failed = false;
-	auto crt_adjusted = [&] { return cfg.crt_colours || cfg.gamma != 100; };
+	auto crt_adjusted = [&] { return cfg.crt_colours || cfg.brightness != 100 || cfg.gamma != 100; };
 	// the texture to put the picture together in, the CRT colours on (null: straight into the window)
 	auto crt_target = [&]() -> SDL_Texture * {
 		#if defined(VF3_IOS)
 		const bool want_crt=crt_adjusted() && !crt_failed;
-		if (!want_crt && cfg.ios_resolution && cfg.brightness==100) return nullptr;
+		if (!want_crt && cfg.ios_resolution) return nullptr;
 #else
 		const bool want_crt=crt_adjusted() && !crt_failed;
 		if(!want_crt) return nullptr;
@@ -1946,18 +1953,26 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			ci.fragment_shader = crt_shader;
 			if (crt_shader) crt_state = SDL_CreateGPURenderState(ren, &ci);
 			if (want_crt && !crt_state) {
-				fprintf(stderr, "CRT colours: not on this renderer (%s)\n", gd ? SDL_GetError() : "SDL's GPU renderer only");
+				fprintf(stderr, "CRT colours, brightness and gamma: not on this renderer (%s)\n", gd ? SDL_GetError() : "SDL's GPU renderer only");
 				crt_failed = true;
+#if defined(VF3_IOS)
+				if (cfg.ios_resolution) return nullptr; // no colour pass, but keep 2868x1320 if selected
+#else
 				return nullptr;
+#endif
 			}
 		}
-		if (want_crt && crt_state && (crt_set != cfg.crt_colours || crt_gamma != cfg.gamma)) {
+		if (want_crt && crt_state && (crt_set != cfg.crt_colours || crt_gamma != cfg.gamma || crt_brightness != cfg.brightness)) {
 			const crt_colours &c = CRT_COLOURS[cfg.crt_colours];
-			const float gamma = cfg.gamma == 100 ? c.gamma : (c.gamma > 0 ? c.gamma : 2.2f) / (cfg.gamma / 100.0f);
-			const float u[12] = { c.m[0], c.m[1], c.m[2], gamma, c.m[3], c.m[4], c.m[5], 0, c.m[6], c.m[7], c.m[8], 0 };
-			SDL_SetGPURenderStateFragmentUniforms(crt_state, 0, u, sizeof u);
-			crt_set = cfg.crt_colours;
-			crt_gamma = cfg.gamma;
+			const auto u = crt_colour::uniforms(c.m, c.gamma, cfg.brightness, cfg.gamma);
+			if (SDL_SetGPURenderStateFragmentUniforms(crt_state, 0, u.data(), sizeof(float) * u.size())) {
+				crt_set = cfg.crt_colours;
+				crt_gamma = cfg.gamma;
+				crt_brightness = cfg.brightness;
+			} else {
+				fprintf(stderr, "CRT colours, brightness and gamma: %s\n", SDL_GetError());
+				crt_failed = true;
+			}
 		}
 		int pw = 0, ph = 0;
 		SDL_GetRenderOutputSize(ren, &pw, &ph);
@@ -1997,7 +2012,10 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	auto compose = [&](bool filter = true) {
 		prepare_overlay_view(ren);
 		SDL_Texture *crt = crt_target();
-		if (crt) SDL_SetRenderTarget(ren, crt);
+		if (crt && !SDL_SetRenderTarget(ren, crt)) {
+			SDL_SetRenderTarget(ren, nullptr);
+			crt = nullptr;
+		}
 		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 		SDL_RenderClear(ren);
 		SDL_FRect all, mid;
@@ -2029,12 +2047,16 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		}
 		if (crt) {
 			SDL_SetRenderTarget(ren, nullptr);
-			SDL_SetGPURenderState(ren, crt_adjusted() && !crt_failed ? crt_state : nullptr);
 			#if defined(VF3_IOS)
 			if(!cfg.ios_resolution) prepare_game_view(ren,2868,1320);
 #endif
-			draw_game_picture(ren,crt,cfg.brightness);
-			SDL_SetGPURenderState(ren, nullptr);
+			if (crt_adjusted() && crt_state && !crt_failed && !SDL_SetGPURenderState(ren, crt_state)) {
+				fprintf(stderr, "CRT colours, brightness and gamma: %s\n", SDL_GetError());
+				crt_failed = true;
+			}
+			if (crt_failed) SDL_SetGPURenderState(ren, nullptr);
+			SDL_RenderTexture(ren, crt, nullptr, nullptr);
+			if (crt_state) SDL_SetGPURenderState(ren, nullptr);
 		}
 		prepare_overlay_view(ren);
 		if (filter) { picture_rect(all,mid); draw_filter(all); }
@@ -2263,10 +2285,10 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			[&] { return std::to_string(chosen_scale()) + "x" + (gov.scale_cut ? " (lowered to " + std::to_string(scale) + "x)" : ""); },
 			[&](int d) { set_scale(chosen_scale() + d); } });
 #endif
-		p.items.push_back({ "Brightness", "100% preserves the original picture; higher values brighten it before clipping.", [&]{return std::to_string(cfg.brightness)+"%";}, [&](int d){cfg.brightness=std::clamp(cfg.brightness+5*d,50,200);cfg_dirty=true;} });
+		p.items.push_back({ "Brightness", "100% preserves the original picture; higher values brighten it before clipping.", [&]{return std::to_string(cfg.brightness)+"%" + (cfg.brightness != 100 && crt_failed ? " (unavailable)" : "");}, [&](int d){cfg.brightness=std::clamp(cfg.brightness+5*d,crt_colour::BRIGHT_MIN,crt_colour::BRIGHT_MAX);cfg_dirty=true;} });
 		p.items.push_back({ "Gamma", "Higher gamma lifts midtones without changing black or white. 100% is the original.",
 			[&] { return std::to_string(cfg.gamma) + "%" + (cfg.gamma != 100 && crt_failed ? " (unavailable)" : ""); },
-			[&](int d) { cfg.gamma = std::clamp(cfg.gamma + 5 * d, 50, 200); cfg_dirty = true; } });
+			[&](int d) { cfg.gamma = std::clamp(cfg.gamma + 5 * d, crt_colour::GAMMA_MIN, crt_colour::GAMMA_MAX); cfg_dirty = true; } });
 		p.items.push_back({ "Antialiasing",
 			"Smooths jagged edges on the 3D: 2x and 3x draw it twice or three times as large each way and average it down. Cleaner, but four or nine times the work.",
 			[&] {
@@ -2733,6 +2755,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		SDL_SetTextureScaleMode(tex_below, cfg.smooth_bg ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 		make_2d(tex_above, video::W);
 		if (glass) { SDL_DestroyTexture(glass); glass = nullptr; glass_w = glass_h = 0; }
+		if (crt_tex) { SDL_DestroyTexture(crt_tex); crt_tex = nullptr; crt_tex_w = crt_tex_h = 0; }
+		if (device) { crt_state = nullptr; crt_shader = nullptr; crt_failed = false; crt_set = crt_gamma = crt_brightness = -1; }
 		menu.textures_lost();
 		new_frame = true;   // (the next picture sends the 2D again)
 	};
