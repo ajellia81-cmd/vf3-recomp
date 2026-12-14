@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-15-intel
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Verify native Intel host and iOS 18.5 simulator
         run: |
@@ -25,9 +25,39 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install project generator
-        run: brew install xcodegen sdl3
+      - name: Prepare pinned XcodeGen and host SDL without Homebrew
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ninja
+          command -v cmake
+          tools="$RUNNER_TEMP/vf-build-tools"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 2 -o "$tools/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$tools/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$tools/xcodegen.zip" -d "$tools"
+          test -d "$tools/xcodegen/share/xcodegen/SettingPresets"
+          xcrun lipo -verify_arch x86_64 "$tools/xcodegen/bin/xcodegen"
+          "$tools/xcodegen/bin/xcodegen" --version | grep -F '2.49.0'
+          printf '%s\n' "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+          curl --fail --silent --show-error --location --retry 2 -o "$tools/host-sdl.tar.gz" \
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+          printf '%s  %s\n' 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 "$tools/host-sdl.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$tools/host-sdl-src"
+          tar -xzf "$tools/host-sdl.tar.gz" --strip-components 1 -C "$tools/host-sdl-src"
+          cmake -G Ninja -S "$tools/host-sdl-src" -B "$tools/host-sdl-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_INSTALL_PREFIX="$tools/host-sdl" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$tools/host-sdl-build" --parallel 3
+          cmake --install "$tools/host-sdl-build"
+          test -r "$tools/host-sdl/include/SDL3/SDL.h"
+          xcrun lipo -verify_arch x86_64 "$tools/host-sdl/lib/libSDL3.dylib"
+          printf 'VF_HOST_SDL=%s\n' "$tools/host-sdl" >> "$GITHUB_ENV"
       - name: Prepare redistributable libraries only without cache storage
+        timeout-minutes: 30
         run: sh ios/Scripts/prepare-dependencies.sh
       - name: Prepare host-generated opcode tables (no game data)
         run: sh ios/Scripts/prepare-sources.sh
@@ -49,11 +79,11 @@ jobs:
           cat ios/build/interpreter-3.state
           xcrun clang++ -std=c++20 -O3 -fsanitize=address,undefined tools/checks/texture_rows.cpp -o ios/build/texture-rows
           ios/build/texture-rows
-          xcrun clang++ -std=c++20 -O2 -I"$(brew --prefix sdl3)/include" tools/checks/controls_config.cpp -L"$(brew --prefix sdl3)/lib" -lSDL3 -o ios/build/controls-config
+          xcrun clang++ -std=c++20 -O2 -I"$VF_HOST_SDL/include" tools/checks/controls_config.cpp -L"$VF_HOST_SDL/lib" -Wl,-rpath,"$VF_HOST_SDL/lib" -lSDL3 -o ios/build/controls-config
           ios/build/controls-config
           xcrun clang++ -std=c++20 -O2 tools/checks/autosave.cpp -o ios/build/autosave-check
           ios/build/autosave-check
-          xcrun clang++ -std=c++20 -O3 -ffp-contract=off -I"$(brew --prefix sdl3)/include" tools/checks/display_gpu.cpp src/gpu/r3d_gpu.cpp src/video/r3d_raster.cpp src/video/r3d_scene.cpp -L"$(brew --prefix sdl3)/lib" -lSDL3 -o ios/build/display-gpu
+          xcrun clang++ -std=c++20 -O3 -ffp-contract=off -I"$VF_HOST_SDL/include" tools/checks/display_gpu.cpp src/gpu/r3d_gpu.cpp src/video/r3d_raster.cpp src/video/r3d_scene.cpp -L"$VF_HOST_SDL/lib" -Wl,-rpath,"$VF_HOST_SDL/lib" -lSDL3 -o ios/build/display-gpu
           ios/build/display-gpu
       - name: Test automatic round feedback and asynchronous vibration without game data
         run: |
@@ -71,7 +101,7 @@ jobs:
           python3 ios/Scripts/verify-project.py
       - name: Verify touch Menu transitions without game data
         run: |
-          xcrun clang++ -std=c++20 -O2 -I"$(brew --prefix sdl3)/include" tools/checks/touch_menu.cpp -o ios/build/touch-menu
+          xcrun clang++ -std=c++20 -O2 -I"$VF_HOST_SDL/include" tools/checks/touch_menu.cpp -o ios/build/touch-menu
           ios/build/touch-menu
       - name: Verify neutral CRT and upstream brightness and gamma
         run: |
