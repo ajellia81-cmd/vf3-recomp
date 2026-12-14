@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "menu_languages.h"
 #include "display_color.h"
 #if defined(VF3_IOS)
 #include "ios_platform.h"
@@ -59,6 +60,8 @@ struct game_menu::impl
 	std::unique_ptr<RenderInterface_SDL> gfx;
 	Rml::Context *ctx = nullptr;
 	Rml::ElementDocument *doc = nullptr;
+	bool korean_font = false;
+	std::string english_hint;
 	Rml::ElementDocument *overlay = nullptr;   // drawn over the game, menu or not (the FPS)
 	menu_listener listener;
 };
@@ -102,12 +105,24 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	if (!Rml::Initialise()) return false;
 	for (const char *f : { "BarlowCondensed-Medium.ttf", "BarlowCondensed-SemiBold.ttf", "BarlowCondensed-BoldItalic.ttf" })
 		if (!Rml::LoadFontFace(assets + "/fonts/" + f)) return false;
+	m->korean_font = Rml::LoadFontFace(assets + "/fonts/VF3MenuKR-Medium.ttf", "VF3 Menu KR", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(500), true);
+	m->korean_font = Rml::LoadFontFace(assets + "/fonts/VF3MenuKR-Bold.ttf", "VF3 Menu KR", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(700), true) && m->korean_font;
+	if (!m->korean_font) SDL_Log("VF3 menu: Korean fallback font unavailable");
+ for (const auto* face : {"JP","SC","TC","Cyr"}) {
+  const std::string family = std::string("Noto Sans ") + face;
+  const std::string prefix = assets + "/fonts/NotoSans" + face;
+  const bool cyr = std::string_view(face) == "Cyr";
+  Rml::LoadFontFace(prefix + "-Medium.ttf", family, Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(500), true);
+  Rml::LoadFontFace(prefix + (cyr ? "-SemiBold.ttf" : "-Bold.ttf"), family, Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(cyr ? 600 : 700), true);
+  if (cyr) Rml::LoadFontFace(prefix + "-BoldItalic.ttf", family, Rml::Style::FontStyle::Italic, Rml::Style::FontWeight(700), true);
+ }
 	int w = 0, h = 0;
 	SDL_GetWindowSizeInPixels(win, &w, &h);
 	m->ctx = Rml::CreateContext("menu", Rml::Vector2i(w, h));
 	if (!m->ctx) return false;
 	m->doc = m->ctx->LoadDocument(assets + "/ui/menu.rml");
 	if (!m->doc) return false;
+	m->doc->GetElementById("hint")->GetInnerRML(m->english_hint);
 	m->overlay = m->ctx->LoadDocument(assets + "/ui/overlay.rml");   // optional
 	m->listener.menu = this;
 	m->doc->AddEventListener(Rml::EventId::Mouseover, &m->listener);
@@ -162,21 +177,37 @@ void game_menu::refresh()
 	if (m_open) build();
 }
 
+void game_menu::set_language(int language)
+{
+	m_language = language == vf3_menu_text::korean && !m->korean_font ? 0 : language;
+	refresh();
+}
+
 void game_menu::build()
 {
-	const menu_page &p = m_stack.back();
-	std::string crumb;
-	for (size_t i = 1; i < m_stack.size(); i++) crumb += (i > 1 ? "  /  " : "") + m_stack[i].name;
+	auto tr = [&](const std::string &s) { return vf3_menu_text::localized(s, m_language); };
+	auto *title = m->doc->GetElementById("title");
+	title->SetProperty("font-style", m_language ? "normal" : "italic");
+	title->SetInnerRML(escape(tr("PAUSED")));
+	m->doc->GetElementById("hint")->SetInnerRML(m_language == vf3_menu_text::korean ? "<span class=\"key\">방향키 / 방향 패드</span> 이동&nbsp;&nbsp;<span class=\"key\">좌우</span> 변경&nbsp;&nbsp;<span class=\"key\">Enter / A</span> 선택&nbsp;&nbsp;<span class=\"key\">Esc / B</span> 뒤로" : m->english_hint);
+	if (m_language > vf3_menu_text::korean)
+  m->doc->GetElementById("hint")->SetInnerRML("<span class=\"key\">↑ ↓</span> " + escape(tr("move")) +
+   "&nbsp;&nbsp;<span class=\"key\">← →</span> " + escape(tr("change")) +
+   "&nbsp;&nbsp;<span class=\"key\">Enter / A</span> " + escape(tr("choose")) +
+   "&nbsp;&nbsp;<span class=\"key\">Esc / B</span> " + escape(tr("back")));
+ const menu_page &p = m_stack.back();
+ std::string crumb;
+	for (size_t i = 1; i < m_stack.size(); i++) crumb += (i > 1 ? "  /  " : "") + tr(m_stack[i].name);
 	m->doc->GetElementById("crumb")->SetInnerRML(escape(crumb));
 	std::string rml;
 	for (size_t i = 0; i < p.items.size(); i++) {
 		const menu_item &it = p.items[i];
 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (int(i) == m_sel ? " selected" : "") +
-			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(it.label) + "</span>";
+			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(tr(it.label)) + "</span>";
 		if (it.value) {
 			rml += "<span class=\"value\">";
 			if (it.change) rml += "<span class=\"arrow back\">&lt;&nbsp;&nbsp;</span>";
-			rml += escape(it.value());
+			rml += escape(tr(it.value()));
 			if (it.change) rml += "<span class=\"arrow\">&nbsp;&nbsp;&gt;</span>";
 			rml += "</span>";
 		}
@@ -210,12 +241,12 @@ void game_menu::capture(std::string prompt, std::function<bool(const SDL_Event &
 void game_menu::show_help()
 {
 	if (m_capture) {
-		m->doc->GetElementById("note")->SetInnerRML("<span class=\"key\">" + escape(m_capture_prompt) + "</span>");
+		m->doc->GetElementById("note")->SetInnerRML("<span class=\"key\">" + escape(vf3_menu_text::localized(m_capture_prompt, m_language)) + "</span>");
 		return;
 	}
 	const menu_page &p = m_stack.back();
 	const std::string &h = m_sel < int(p.items.size()) && !p.items[m_sel].help.empty() ? p.items[m_sel].help : p.note;
-	m->doc->GetElementById("note")->SetInnerRML(escape(h));
+	m->doc->GetElementById("note")->SetInnerRML(escape(vf3_menu_text::localized(h, m_language)));
 }
 
 void game_menu::select(int i)

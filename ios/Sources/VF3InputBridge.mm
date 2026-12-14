@@ -35,6 +35,8 @@ static void update_touch_visibility(bool connected)
 	if (!connected) [g_overlay.superview bringSubviewToFront:g_overlay];
 }
 
+static bool g_korean = false;
+
 @implementation VF3TouchOverlay
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
 {
@@ -45,7 +47,7 @@ static void update_touch_visibility(bool connected)
 - (VF3TouchButton *)button:(NSString *)title action:(control_action)action frame:(CGRect)frame
 {
 	for (VF3TouchButton *existing in self.subviews) {
-		if (existing.action == action) { existing.frame = frame; return existing; }
+		if (existing.action == action) { existing.frame = frame; [existing setTitle:title forState:UIControlStateNormal]; return existing; }
 	}
 	VF3TouchButton *button = [VF3TouchButton buttonWithType:UIButtonTypeSystem];
 	button.action = action;
@@ -78,13 +80,13 @@ static void update_touch_visibility(bool connected)
 	[self button:@"←" action:C_LEFT frame:CGRectMake(CGRectGetMinX(b), CGRectGetMaxY(b) - 2*d - gap, d, d)];
 	[self button:@"↓" action:C_DOWN frame:CGRectMake(CGRectGetMinX(b) + d + gap, CGRectGetMaxY(b) - 2*d - gap, d, d)];
 	[self button:@"→" action:C_RIGHT frame:CGRectMake(CGRectGetMinX(b) + 2*(d + gap), CGRectGetMaxY(b) - 2*d - gap, d, d)];
-	[self button:@"G" action:C_GUARD frame:CGRectMake(CGRectGetMaxX(b) - 3*d - 2*gap, CGRectGetMaxY(b) - 2*d - gap, d, d)];
-	[self button:@"P" action:C_PUNCH frame:CGRectMake(CGRectGetMaxX(b) - 2*d - gap, CGRectGetMaxY(b) - 3*d - 2*gap, d, d)];
-	[self button:@"K" action:C_KICK frame:CGRectMake(CGRectGetMaxX(b) - 2*d - gap, CGRectGetMaxY(b) - d, d, d)];
-	[self button:@"E" action:C_ESCAPE frame:CGRectMake(CGRectGetMaxX(b) - d, CGRectGetMaxY(b) - 2*d - gap, d, d)];
-	[self button:@"Coin" action:C_COIN frame:CGRectMake(CGRectGetMaxX(b) - 256, CGRectGetMinY(b) + 10, 76, 38)];
-	[self button:@"Start" action:C_START frame:CGRectMake(CGRectGetMaxX(b) - 170, CGRectGetMinY(b) + 10, 76, 38)];
-	[self button:@"Menu" action:C_MENU frame:CGRectMake(CGRectGetMaxX(b) - 84, CGRectGetMinY(b) + 10, 76, 38)];
+	[self button:(g_korean ? @"가드" : @"G") action:C_GUARD frame:CGRectMake(CGRectGetMaxX(b) - 3*d - 2*gap, CGRectGetMaxY(b) - 2*d - gap, d, d)];
+	[self button:(g_korean ? @"펀치" : @"P") action:C_PUNCH frame:CGRectMake(CGRectGetMaxX(b) - 2*d - gap, CGRectGetMaxY(b) - 3*d - 2*gap, d, d)];
+	[self button:(g_korean ? @"킥" : @"K") action:C_KICK frame:CGRectMake(CGRectGetMaxX(b) - 2*d - gap, CGRectGetMaxY(b) - d, d, d)];
+	[self button:(g_korean ? @"회피" : @"E") action:C_ESCAPE frame:CGRectMake(CGRectGetMaxX(b) - d, CGRectGetMaxY(b) - 2*d - gap, d, d)];
+	[self button:(g_korean ? @"코인" : @"Coin") action:C_COIN frame:CGRectMake(CGRectGetMaxX(b) - 256, CGRectGetMinY(b) + 10, 76, 38)];
+	[self button:(g_korean ? @"시작" : @"Start") action:C_START frame:CGRectMake(CGRectGetMaxX(b) - 170, CGRectGetMinY(b) + 10, 76, 38)];
+	[self button:(g_korean ? @"메뉴" : @"Menu") action:C_MENU frame:CGRectMake(CGRectGetMaxX(b) - 84, CGRectGetMinY(b) + 10, 76, 38)];
 }
 @end
 
@@ -114,6 +116,14 @@ void ios_input_set_menu(bool open)
 {
  ios_input_menu_transition(g_input,g_menu_open,open);
  update_touch_visibility(GCController.controllers.count != 0);
+}
+
+void ios_input_set_korean(bool korean)
+{
+	if (g_korean == korean) return;
+	g_korean = korean;
+	[g_overlay setNeedsLayout];
+	[g_overlay layoutIfNeeded];
 }
 
 void ios_input_uninstall()

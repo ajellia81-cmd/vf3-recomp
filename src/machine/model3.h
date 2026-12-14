@@ -148,6 +148,9 @@ public:
 	// Blanks the FREE PLAY notices (the PC way: always free play, nothing to say), in the fixed CROM the boot copies
 	// the program from (so from the next boot). Checked against the known data around them first; returns how many
 	// it changed (2; 0: not the data known). show_free_play_text puts them back.
+	int set_dural(bool on);
+	bool dural_on() const { return !dural_words.empty(); }
+	std::vector<std::pair<size_t, uint32_t>> dural_words;
 	int hide_free_play_text();
 	void show_free_play_text();
 	static constexpr uint32_t FREE_PLAY_DRAW_CALL = 0x4E9C0;

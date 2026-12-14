@@ -1,3 +1,4 @@
+#include "menu_languages.h"
 // Desktop host: an SDL3 window with VF3's picture in it (widescreen in the fights), keyboard and gamepads for
 // both players, pacing at the Model 3's 57.52 Hz (by the sound queue when there is sound, else the clock), smooth
 // motion (a picture for each refresh of the screen, up to 120 a second), the in-game menu (as VF1's and VF2's),
@@ -97,6 +98,10 @@
 #include "png.h"
 #include "input_script.h"
 #include "menu.h"
+#include "dural_stage_offline.h"
+#include "free_cam.h"
+#include "wide_select.h"
+#include "../video/dural_cell.h"
 #include "bg_saver.h"
 #if defined(VF3_IOS)
 #include "ios_platform.h"
@@ -121,6 +126,7 @@
 #include <mutex>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <filesystem>
 #include <map>
 #include <atomic>
@@ -448,6 +454,10 @@ struct settings
 	bool vsync = true;
 	int gamma = 100;
 	int hud_hidden = 0;
+	int menu_language = 0;
+	int dural_stage_method = vf3_stage::START_GUARD_PUNCH;
+	bool random_cpu_order = false;
+	bool dural_select = false, wide_select_fills = true;
 	bool debug_mode = false;
 	bool haptic_enabled=true;
 	int haptic_strength=75, haptic_players=1;
@@ -501,6 +511,14 @@ struct settings
 		num("screen_filter", filter, 0, 2);
 		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,50,200);
 		num("hud_hidden", hud_hidden, 0, 1);
+		bool legacy_korean = false;
+  flag("korean_menu", legacy_korean);
+  menu_language = legacy_korean ? vf3_menu_text::korean : 0;
+  num("menu_language", menu_language, 0, vf3_menu_text::language_count-1);
+		num("dural_stage_method", dural_stage_method, vf3_stage::OFF, vf3_stage::BUTTON_ESCAPE);
+		flag("arcade_random_order", random_cpu_order);
+		flag("dural_select", dural_select);
+		flag("wide_select_fills", wide_select_fills);
 		flag("debug_mode", debug_mode);
 		num("gamma", gamma, 50, 200);
 		num("frame_limit", frame_limit, -1, 144);
@@ -559,7 +577,7 @@ struct settings
 		fprintf(f, "crt_colours = %d\nsharp_textures = %d\n", crt_colours, int(sharp_textures));
 		if (graphics) fprintf(f, "graphics = %d\n", graphics);
 		fprintf(f,"ios_resolution = %d\nbrightness = %d\n",ios_resolution,brightness);
-		fprintf(f, "hud_hidden = %d\n", hud_hidden);
+		fprintf(f, "hud_hidden = %d\nmenu_language = %d\ndural_stage_method = %d\narcade_random_order = %d\ndural_select = %d\nwide_select_fills = %d\n", hud_hidden, menu_language, dural_stage_method, int(random_cpu_order), int(dural_select), int(wide_select_fills));
 		if (debug_mode) fprintf(f, "debug_mode = 1\n");
 		fprintf(f, "gamma = %d\n", gamma);
 		fprintf(f, "frame_limit = %d\nvsync = %d\n", frame_limit, int(vsync));
@@ -717,6 +735,11 @@ struct Game
 	bool recompiled = false;
 	SoundBoard sound;
 	video::TileGen tiles;
+	video::DuralPicture dural_pic;
+	video::DuralWide dural_wide;
+	bool make_select_plate = false;
+	int select_kind = 0;
+	std::vector<uint32_t> select_plate, unused_hw;
 	video::SceneBuilder builder;
 	// the last two frames' scenes (smooth motion goes between them) and their 2D layers
 	video::Scene scene[2];
@@ -750,7 +773,13 @@ struct Game
 		sound.attach(&board.sound_rom, &board.samples);
 		board.on_line = [this](unsigned y) {
 			if (!tiles_on) return;
-			if (y == 0) tiles.clear();
+			if (y == 0) {
+				tiles.clear();
+				const int k = (board.ram[0x102008 ^ 3] == 5) ? board.ram[0x102010 ^ 3] : 0;
+				const bool want_plate = make_select_plate && (k==18 || k==19 || k==20);
+				if (want_plate && !tiles.want_plate) tiles.plate_age = 1 << 20;
+				tiles.want_plate = want_plate;
+			}
 			tiles.line(board, y);
 		};
 		return true;
@@ -861,6 +890,11 @@ struct Game
 		builder.build(board, scene[newest]);
 		have_prev = frame > 1;
 		tiles.aligned(below, above);
+		select_kind = (board.ram[0x102008 ^ 3] == 5) ? board.ram[0x102010 ^ 3] : 0;
+		if (tiles.want_plate && (select_kind==18 || select_kind==19 || select_kind==20)) tiles.aligned_plate(select_plate, unused_hw);
+		else select_plate.clear();
+		dural_wide.on = false;
+		if (board.dural_on() && select_kind==18) video::dural_cell(board, tiles, above, dural_pic, &dural_wide);
 		tiles.aligned_tall(below_wide);
 		bg_moved = video::TileGen::scrolled(prev_scroll, tiles.scroll, prev_below, below, bg_dx, bg_dy) && have_prev;
 		prev_scroll = tiles.scroll;
@@ -892,6 +926,9 @@ struct Game
 		std::vector<uint32_t> below = std::vector<uint32_t>(video::W * video::H), above = std::vector<uint32_t>(video::W * video::H);
 		std::vector<uint32_t> below_wide = std::vector<uint32_t>(video::WW * video::HT);
 		video::SkyLead sky;
+		int select_kind = 0;
+		std::vector<uint32_t> select_plate;
+		video::DuralWide dural_wide;
 		std::vector<uint16_t> tex;
 		std::vector<m3::Model3::TexUpload> uploads;   // (the areas changed since a renderer last took them)
 		const video::Scene &cur() const { return scene[newest]; }
@@ -911,6 +948,9 @@ struct Game
 		view.below = below;
 		view.above = above;
 		view.below_wide = below_wide;
+		view.select_kind = select_kind;
+		view.select_plate = select_plate;
+		view.dural_wide = dural_wide;
 		view.sky = sky;
 		// the texture RAM: the rows written since the last (all of it the first time, or after many)
 		auto &ups = board.tex_uploads;
@@ -1134,6 +1174,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		if (game.emu_thread.joinable()) game.job_wait();   // (not while a frame runs alongside)
 		if (!g_pc_mode) board.show_free_play_text();
 		else if (board.hide_free_play_text() != 2) fprintf(stderr, "not the data known: the FREE PLAY notices stay\n");
+		if (cfg.dural_select && !board.set_dural(true)) fprintf(stderr, "Dural unavailable: unrecognized Revision D program\n");
+		if (!cfg.dural_select) board.set_dural(false);
 		game.program_changed();
 	};
 	auto boot = [&] {
@@ -1172,13 +1214,19 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		if (!skip_boot()) return;
 		const auto t0 = std::chrono::steady_clock::now();
 		game.tiles_on = false;
-		while (game_frame < BOOT_FRAMES) {
+		// Revision D's SEGA logo appears at different times by region (upstream dbc6e63).
+		constexpr uint32_t sega_logo = 0x10201B;
+		uint64_t until = BOOT_FRAMES * 2;
+		bool logo_seen = false;
+		while (game_frame < until) {
 #if defined(VF3_IOS)
 			ios_service_events();
 #endif
 			game.run_frame(false, false);
 			game.audio.clear();
 			game_frame++;
+			if (!logo_seen && board.ram[sega_logo ^ 3] == 16) { logo_seen = true; until = game_frame + 12; }
+			if (!logo_seen && game_frame >= BOOT_FRAMES && board.ram[sega_logo ^ 3] > 16) break;
 		}
 		game.tiles_on = true;
 		fprintf(stderr, "boot: %llu frames in %.2f s, unseen\n", (unsigned long long)game_frame,
@@ -1403,7 +1451,19 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	// remember: the driver kept as failed for the next start (its start-up check, its textures); a picture failing
 	// in play (a command buffer refused around a sleep or a GPU reset, once) only for this run: kept, a Steam Deck's
 	// one bad moment put the 3D on the CPU at every start after, until the player changed it back
+	int gov_aa_cut = 0; // steps below the player's preferred antialiasing
+	bool cpu_recovery_cut = false;
 	auto g3_fail = [&](const std::string &why, bool remember = true) {
+		if (scale > 1 || cfg.aa > 1) {
+			scale = 1;
+			gov_aa_cut = cfg.aa - 1;
+			cpu_recovery_cut = true;
+			fprintf(stderr, "the 3D on the CPU: drawn at 1x without antialiasing for this run (the settings kept)\n");
+		}
+#if defined(VF3_IOS)
+		// Metal is the only native GPU backend: never pin transient failures across restarts.
+		remember = false;
+#endif
 		fprintf(stderr, "the 3D on the GPU: %s: on the CPU from now on%s\n", why.c_str(), remember ? "" : " (this run)");
 		g3.on = false;
 		g3.failed = true;
@@ -1418,7 +1478,23 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			}
 	};
 	static video::Scene between;
-	SDL_Texture *tex3d = nullptr, *tex_below = nullptr, *tex_above = nullptr;
+	freecam::Cam free_camera;
+	video::Scene camera_scene;
+	bool camera_drawn = false;
+	uint64_t camera_tick = 0;
+	bool camera_reset_was = false;
+	auto toggle_free_camera = [&] {
+		const bool on = !free_camera.on;
+		free_camera = {};
+		free_camera.on = on;
+		camera_tick = 0;
+	};
+	SDL_Texture *tex3d = nullptr, *tex_below = nullptr, *tex_above = nullptr, *dural_tex = nullptr;
+	wide_select::State select_fill_state;
+	wide_select::load_kept(data + "/wide_select.cache");
+	bool select_fill_drawn = false;
+	std::vector<uint32_t> select_sides, select_above, select_bg;
+	uint64_t published_picture = 0;
 	bool g3_shown = false;   // the picture on show is the GPU's
 	bool shown_3d_hidden = false;
 	uint32_t side_colour[2] = { 0xFF000000u, 0xFF000000u };   // widescreen's bars beside the 2D (left, right)
@@ -1459,7 +1535,6 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	};
 	// the 3D's size: 384 lines a scale, as wide as the picture's shape
 	// antialiasing in use: the player's, less where the picture drawn would be over 8 times the arcade's each way
-	int gov_aa_cut = 0;   // the governor's: steps below the player's antialiasing (cut before the scale)
 	auto aa_now = [&] {
 		int k = std::clamp(cfg.aa - gov_aa_cut, 1, 3);
 		while (k > 1 && scale * k > 8) k--;
@@ -1584,6 +1659,13 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			}
 			else cut_n++;
 		}
+		camera_drawn = false;
+		if (free_camera.on && game.view.fight_screen) {
+			camera_scene = *s;
+			float x = 0, y = 0;
+			camera_drawn = free_camera.apply(camera_scene, s == &between ? &game.view.prev() : nullptr, float(t), x, y);
+			if (camera_drawn) { s = &camera_scene; bg_shift_x -= x; bg_shift_y -= y; }
+		} else if (!game.view.fight_screen) free_camera.anchored = false;
 		bool on_gpu = false;
 		// (not before the first frame's copy: with no sound to wait on, the first picture can come before any frame,
 		// and the GPU's first upload is the whole texture memory, read from that copy)
@@ -1608,6 +1690,8 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			}
 		}
 		if (!on_gpu) {
+			// A GPU failure during this picture can lower the effective render size.
+			if (!ensure_3d()) return;
 			game.view.uploads.clear();
 			raster.render(*s, game.view.tex.data());
 			const uint64_t tu = SDL_GetTicksNS();
@@ -1676,8 +1760,50 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				}
 			}
 			const uint64_t tu = SDL_GetTicksNS();
-			send_2d(tex_below, game.view.below_wide, video::WW, video::HT);
-			send_2d(tex_above, game.view.above, video::W);
+			const int sk = game.view.select_kind;
+			const bool selection = sk==18 || sk==19 || sk==20;
+			if (!selection && (select_fill_state.key != -1 || select_fill_state.fill.key != -1)) select_fill_state = {};
+			select_fill_drawn = cfg.wide_select_fills && !camera_drawn && selection && picture_aspect() > 4.0/3.0 + 0.01 &&
+			                    game.view.select_plate.size()==size_t(video::W)*video::H;
+			if (select_fill_drawn) {
+				long bright = 0; int n = 0;
+				for (int y=0;y<video::H;y+=4) for (int x : {0,2,4,video::W-5,video::W-3,video::W-1}) {
+					const auto pos = size_t(y)*video::W+x;
+					const uint32_t a=game.view.above[pos], v=(a>>24) ? a : game.view.below[pos];
+					bright += long(v & 255)+long((v>>8)&255)+long((v>>16)&255); ++n;
+				}
+				if (bright < long(n)*3*6) select_fill_drawn = false;
+			}
+			if (select_fill_drawn) {
+				const int reach = std::clamp(int(std::ceil(video::W * (picture_aspect()*0.75-1)/2))+2, 0, video::EXT);
+				wide_select::make(2, sk, game.view.select_plate, {}, select_sides, select_fill_state, reach, game.view.above, game.view.below, published_picture);
+				select_above = game.view.above;
+				const bool dural = game.view.dural_wide.on;
+				wide_select::edge_lines(select_above, game.view.select_plate, select_sides, reach, dural ? video::WIDE_Y-4 : 0, dural ? video::WIDE_Y+video::WIDE_H+4 : 0);
+				select_bg.assign(size_t(video::WW)*video::HT,0);
+				for (int y=0;y<video::H;++y) {
+					const uint32_t *sd=&select_sides[size_t(y)*video::WW];
+					uint32_t *dst=&select_bg[size_t(y+video::EY)*video::WW];
+					std::copy(sd,sd+video::WW,dst);
+					for (int x=0;x<video::W;++x) {
+						const uint32_t v=sd[video::EXT+x]; const size_t pos=size_t(y)*video::W+x;
+						if (!(v>>24)) dst[video::EXT+x]=game.view.below[pos];
+						if ((v>>24) && !(dural && x>=video::W/2 && y>=video::WIDE_Y-4 && y<video::WIDE_Y+video::WIDE_H+4)) select_above[pos]=v;
+					}
+					for (int k=0;k<2;++k) {
+						if (!(dst[video::EXT+k]>>24)) dst[video::EXT+k]=dst[video::EXT-1];
+						const int j=video::EXT+video::W-1-k;
+						if (!(dst[j]>>24)) dst[j]=dst[video::EXT+video::W];
+					}
+				}
+				sky_wide=true;
+				for (auto &c : side_cover) c.clear();
+				send_2d(tex_below,select_bg,video::WW,video::HT);
+				send_2d(tex_above,select_above,video::W);
+			} else {
+				send_2d(tex_below, game.view.below_wide, video::WW, video::HT);
+				send_2d(tex_above, game.view.above, video::W);
+			}
 			pace.upload_ms += double(SDL_GetTicksNS() - tu) / 1e6;
 		}
 	};
@@ -1701,10 +1827,10 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		const float k = mid.w / video::W, ky = mid.h / video::H;
 		// the picture's sides, in the layer's pixels from the 4:3 screen's left
 		const float l = sky_wide ? (all.x - mid.x) / k : 0.0f, r = sky_wide ? (all.x + all.w - mid.x) / k : float(video::W);
-		const float u0 = std::max(video::EXT + l - bg_shift_x, 0.0f), u1 = std::min(video::EXT + r - bg_shift_x, float(video::WW));
+		const float u0 = std::max(video::EXT + l - (select_fill_drawn ? 0.f : bg_shift_x), 0.0f), u1 = std::min(video::EXT + r - (select_fill_drawn ? 0.f : bg_shift_x), float(video::WW));
 		const float x0 = mid.x + l * k, x1 = mid.x + r * k;
 		// Use the game's backdrop above and below the normal view; stretch only beyond its extended texture.
-		const float sy = std::clamp(bg_shift_y, -float(video::H) + 1, float(video::H) - 1);
+		const float sy = std::clamp(select_fill_drawn ? 0.f : bg_shift_y, -float(video::H) + 1, float(video::H) - 1);
 		auto band = [&](float v0, float v1, float d0, float d1) {
 			if (v1 - v0 < 0.01f || d1 - d0 < 0.01f) return;
 			const SDL_FRect src = { u0, v0, u1 - u0, v1 - v0 };
@@ -1849,6 +1975,25 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		}
 		return crt_tex;
 	};
+	auto draw_dural_wide = [&](const SDL_FRect &all, const SDL_FRect &mid) {
+		const video::DuralWide &dw = game.view.dural_wide;
+		if (!dw.on || dw.px.size() != size_t(video::WIDE_W) * video::WIDE_H || all.x + all.w <= mid.x + mid.w + 0.5f) return;
+		if (!dural_tex) {
+			dural_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, video::WIDE_W, video::WIDE_H);
+			if (!dural_tex) return;
+			SDL_SetTextureBlendMode(dural_tex, SDL_BLENDMODE_BLEND);
+			SDL_SetTextureScaleMode(dural_tex, SDL_SCALEMODE_NEAREST);
+		}
+		SDL_UpdateTexture(dural_tex, nullptr, dw.px.data(), video::WIDE_W * 4);
+		const float k = mid.w / float(video::W), ky = mid.h / float(video::H);
+		const float from = float(video::W - video::WIDE_X);   // (the texture's column at the 4:3 edge)
+		const float right = std::min(all.x + all.w, mid.x + (video::WIDE_X + video::WIDE_W) * k);
+		const float w = right - (mid.x + mid.w);
+		if (w <= 0) return;
+		const SDL_FRect src{ from, 0, w / k, float(video::WIDE_H) };
+		const SDL_FRect dst{ mid.x + mid.w, mid.y + video::WIDE_Y * ky, w, video::WIDE_H * ky };
+		SDL_RenderTexture(ren, dural_tex, &src, &dst);
+	};
 	auto compose = [&](bool filter = true) {
 		prepare_overlay_view(ren);
 		SDL_Texture *crt = crt_target();
@@ -1863,22 +2008,25 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			const SDL_FRect bar = s ? SDL_FRect{ mid.x + mid.w, all.y, all.x + all.w - (mid.x + mid.w), all.h } : SDL_FRect{ all.x, all.y, mid.x - all.x, all.h };
 			if (bar.w > 0) SDL_RenderFillRect(ren, &bar);
 		}
-		const bool show_hud = !cfg.hud_hidden || !game.view.fight_screen;
+		const bool show_hud = !camera_drawn && (!cfg.hud_hidden || !game.view.fight_screen);
+		if (!shown_3d_hidden || !show_hud || select_fill_drawn) draw_below(all, mid);
 		if (!shown_3d_hidden || !show_hud) {
-			draw_below(all, mid);
 			SDL_RenderTexture(ren, g3_shown && g3.tex ? g3.tex : tex3d, nullptr, &all);
 		}
 		const float ky = mid.h / video::H;
 		for (int s = 0; s < 2; s++)
 			for (const SideRun &r : side_cover[s]) {
+				if (camera_drawn) break;
 				SDL_SetRenderDrawColor(ren, uint8_t(r.c), uint8_t(r.c >> 8), uint8_t(r.c >> 16), 255);
 				const float y0 = mid.y + r.y0 * ky, y1 = mid.y + r.y1 * ky;
 				const SDL_FRect bar = s ? SDL_FRect{ mid.x + mid.w, y0, all.x + all.w - (mid.x + mid.w), y1 - y0 }
 				                        : SDL_FRect{ all.x, y0, mid.x - all.x, y1 - y0 };
 				if (bar.w > 0) SDL_RenderFillRect(ren, &bar);
 			}
-		if (show_hud)
+		if (show_hud) {
 			SDL_RenderTexture(ren, tex_above, nullptr, &mid);
+			draw_dural_wide(all, mid);
+		}
 		if (crt) {
 			SDL_SetRenderTarget(ren, nullptr);
 			SDL_SetGPURenderState(ren, crt_adjusted() && !crt_failed ? crt_state : nullptr);
@@ -1978,6 +2126,10 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	game_menu &menu = *menu_owner;
 	if (!menu.init(win, ren, find_assets()))
 		fprintf(stderr, "no menu: its files (assets/ui) weren't found\n");
+	menu.set_language(cfg.menu_language);
+#if defined(VF3_IOS)
+	ios_input_set_korean(cfg.menu_language == vf3_menu_text::korean);
+#endif
 	menu.set_footer(std::string("Virtua Fighter 3 Recomp ") + VF3_VERSION + (*VF3_DATE ? std::string(" \u00b7 ") + VF3_DATE : std::string()));
 	bool running = true, paused = false;
 	pad_state pstate[2];
@@ -2025,6 +2177,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		gov.scale_cut = 0;
 		scale = chosen_scale();   // (not cfg.scale: 0 on a first start, and the picture's size loop never ended)
 		gov_aa_cut = 0;
+		cpu_recovery_cut = false;
 		gov_grace(3);
 	};
 	auto set_scale = [&](int s) {
@@ -2082,10 +2235,14 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	auto back_item = [&] { return menu_item{ "Back", "Back to the previous page.", {}, {}, [&] { menu.pop(); } }; };
 	auto display_page = [&] {
 		menu_page p{ "Display", "", {} };
+		p.items.push_back({ "Widescreen select", "Fill extra screen space beside character and stage selection using their own backgrounds. The original picture keeps its aspect ratio.",
+			[&] { return on_off(cfg.wide_select_fills); }, [&](int) { cfg.wide_select_fills = !cfg.wide_select_fills; cfg_dirty = true; } });
+		p.items.push_back({ "Free camera", "In a fight, the left stick moves, the right stick looks, LT and RT move vertically, and Y resets the camera. Turn it off to control the fighter again.",
+			[&] { return on_off(free_camera.on); }, [&](int) { toggle_free_camera(); } });
 		p.items.push_back({ "V-Sync", "Present at a display refresh when supported.",
 			[&] { int mode = 0; return on_off(SDL_GetRenderVSync(ren, &mode) && mode != 0); },
 			[&](int) { if (SDL_SetRenderVSync(ren, cfg.vsync ? 0 : 1)) { cfg.vsync = !cfg.vsync; cfg_dirty = true; } } });
-		p.items.push_back({ "Frame limit", "Limit Smooth Motion's displayed pictures without changing game speed.",
+		p.items.push_back({ "Frame limit", "Limit displayed frames, including with Smooth Motion off, without changing game speed.",
 			[&] { return cfg.frame_limit < 0 ? std::string("Screen") : cfg.frame_limit == 0 ? std::string("Off") : std::to_string(cfg.frame_limit); },
 			[&](int d) {
 				static constexpr int limits[] = { -1, 0, 30, 60, 120, 144 };
@@ -2114,7 +2271,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			"Smooths jagged edges on the 3D: 2x and 3x draw it twice or three times as large each way and average it down. Cleaner, but four or nine times the work.",
 			[&] {
 				const int k = aa_now();
-				if (cfg.aa > 1 && k < cfg.aa) return std::to_string(cfg.aa) + "x (" + (k > 1 ? std::to_string(k) + "x" : std::string("off")) + (gov_aa_cut ? " for now: the computer is busy)" : " at this render scale)");
+				if (cfg.aa > 1 && k < cfg.aa) return std::to_string(cfg.aa) + "x (" + (k > 1 ? std::to_string(k) + "x" : std::string("off")) + (gov_aa_cut ? (cpu_recovery_cut ? " for now: the 3D is on the CPU)" : " for now: the computer is busy)") : " at this render scale)");
 				return k > 1 ? std::to_string(k) + "x" : std::string("Off");
 			},
 			[&](int d) { cfg.aa = std::clamp(cfg.aa + d, 1, 3); cfg_dirty = true; gov_fresh(); } });
@@ -2124,7 +2281,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				std::string now = g3.on ? "GPU" : "CPU";
 				if (cfg.renderer3d != r3d_mode) return std::string(R3D_NAMES[cfg.renderer3d]) + " (from the next start)";
 				if (r3d_mode == R3D_AUTO) return "Auto (" + now + ")";
-				if (r3d_mode == R3D_GPU && g3.failed) return std::string("GPU (failed: CPU)");
+				if (g3.failed) return std::string(cpu_recovery_cut ? "GPU failed (CPU, 1x without antialiasing)" : "GPU (failed: CPU)");
 				return std::string(R3D_NAMES[r3d_mode]);
 			},
 			[&](int d) {
@@ -2203,10 +2360,22 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	};
 	auto game_page = [&] {
 		menu_page p{ "Game", "", {} };
+		p.items.push_back({ "Language", "Choose the language of the pause menu. This does not change the arcade region.",
+			[&] { return std::string(vf3_menu_text::language_names[cfg.menu_language]); },
+			[&](int d) { cfg.menu_language = wrap(cfg.menu_language+d, vf3_menu_text::language_count); cfg_dirty = true; menu.set_language(cfg.menu_language);
+#if defined(VF3_IOS)
+				ios_input_set_korean(cfg.menu_language == vf3_menu_text::korean);
+#endif
+			 } });
 		p.items.push_back({ "Play style",
 			"PC skips the boot screen and is always free play. Arcade has the boot screen, coins and credits, like the real cabinet: Start needs a credit, and Coin adds one (5 and 6, or set it in Controls: a key, or a pad button such as View); its coin settings are kept for it. Changing it restarts the game.",
 			[&] { return std::string(cfg.arcade ? "Arcade" : "PC"); },
 			[&](int) { cfg.arcade = !cfg.arcade; g_pc_mode = !cfg.arcade; cfg_dirty = true; reset_game(); } });
+		p.items.push_back({ "Dural on the select", "Adds Dural as a selectable character in Revision D. Changing this option restarts the game.",
+			[&] { return on_off(cfg.dural_select); }, [&](int) { cfg.dural_select = !cfg.dural_select; cfg_dirty = true; reset_game(); } });
+		p.items.push_back({ "Dural stage", "When Challenger stage select is on, Start + Guard picks the Dural stage and Start + Punch picks the original. Not every stage has a Dural variant.",
+			[&] { static const char *names[] = { "Off", "Start + Guard / Punch", "Guard", "Punch", "Kick", "Escape" }; return std::string(names[cfg.dural_stage_method]); },
+			[&](int d) { cfg.dural_stage_method = wrap(cfg.dural_stage_method + d, 6); cfg_dirty = true; } });
 		p.items.push_back({ "Reset game", "Restarts the game, like switching the arcade off and on. Rankings and settings are kept. (F3)",
 			{}, {}, [&] { reset_game(); } });
 		p.items.push_back(back_item());
@@ -2258,6 +2427,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		energy("Energy (vs player)", "Each fighter's energy in a match between two players.", 12, 180, 400);
 		choice("Stage select (vs player)", "Challenger lets the incoming player pick the stage. Off uses the normal stage order.", 0x17, 0, 1,
 			[](int v) { return std::string(v == 0 ? "Challenger" : "Off"); });
+		p.items.push_back({ "CPU opponents' order", "Choose the original CPU opponent order or reshuffle it at the start of each offline game.",
+			[&] { return std::string(cfg.random_cpu_order ? "Random" : "Original order"); },
+			[&](int) { cfg.random_cpu_order = !cfg.random_cpu_order; cfg_dirty = true; } });
 		choice("Demo sound", "Sound during the demo that plays between games.", 7, 0, 1, [&](int v) { return on_off(v == 0); });
 		choice("Country", "The arcade's region: Japan, USA, Export or Asia. It changes the game's text and what it shows.", 0x1E, 0, 3,
 			[](int v) { return std::string(COUNTRY[v]); });
@@ -2311,7 +2483,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 							if (e.type != SDL_EVENT_KEY_DOWN) return false;
 							const SDL_Scancode k = e.key.scancode == SDL_SCANCODE_BACKSPACE || e.key.scancode == SDL_SCANCODE_DELETE ? SDL_SCANCODE_UNKNOWN : e.key.scancode;
 							static const SDL_Scancode RESERVED[] = { SDL_SCANCODE_P, SDL_SCANCODE_TAB, SDL_SCANCODE_F3,
-								SDL_SCANCODE_F5, SDL_SCANCODE_F9, SDL_SCANCODE_F6, SDL_SCANCODE_F11, SDL_SCANCODE_F12 };
+								SDL_SCANCODE_F4, SDL_SCANCODE_F5, SDL_SCANCODE_F9, SDL_SCANCODE_F6, SDL_SCANCODE_F11, SDL_SCANCODE_F12 };
 							for (SDL_Scancode r : RESERVED) if (k == r) return false;
 							for (const auto &sk : SYS_KEYS) if (k == sk.key) return false;
 							if (k) for (auto &c : cfg.ctl) for (auto *keys : { c.key, c.key2 })
@@ -2556,6 +2728,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		if (g3.tex) { SDL_DestroyTexture(g3.tex); g3.tex = nullptr; g3.w = g3.h = 0; }
 		SDL_DestroyTexture(tex_below);
 		SDL_DestroyTexture(tex_above);
+		if (dural_tex) { SDL_DestroyTexture(dural_tex); dural_tex = nullptr; }
 		make_2d(tex_below, video::WW, video::HT);
 		SDL_SetTextureScaleMode(tex_below, cfg.smooth_bg ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 		make_2d(tex_above, video::W);
@@ -2624,6 +2797,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				switch (e.key.scancode) {
 				case SDL_SCANCODE_ESCAPE: open_menu(); break;
 				case SDL_SCANCODE_P: paused = !paused; break;
+				case SDL_SCANCODE_F4: toggle_free_camera(); break;
 				case SDL_SCANCODE_F3: reset_game(); break;
 				case SDL_SCANCODE_F9:   // the timings in the title (and the log) every 2 s
 					cfg.timings = !cfg.timings; cfg_dirty = true; title_now.clear();
@@ -2669,6 +2843,27 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			gov_grace(2);
 		}
 		if (clock_reset) { clock_reset = false; frames_run = 0; restart_clock_real(); new_frame = true; }
+		const bool camera_controls = free_camera.on && game.view.fight_screen && !menu.is_open();
+		const uint64_t camera_now = SDL_GetTicksNS();
+		const float camera_dt = camera_tick ? std::min(0.05f, float(camera_now - camera_tick) / 1e9f) : 0.f;
+		camera_tick = camera_now;
+		if (camera_controls) {
+			SDL_Gamepad *pad = pads[0] ? pads[0] : pads[1];
+			if (pad) {
+				auto axis = [&](SDL_GamepadAxis a) { const int v = SDL_GetGamepadAxis(pad,a); return std::abs(v) < 5000 ? 0.f : std::clamp(float(v) / 32767.f,-1.f,1.f); };
+				freecam::Step step;
+				step.move[0] = axis(SDL_GAMEPAD_AXIS_LEFTX);
+				step.move[1] = std::max(0.f,axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) - std::max(0.f,axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+				step.move[2] = -axis(SDL_GAMEPAD_AXIS_LEFTY);
+				step.yaw = axis(SDL_GAMEPAD_AXIS_RIGHTX) * camera_dt * 125.f;
+				step.pitch = -axis(SDL_GAMEPAD_AXIS_RIGHTY) * camera_dt * 125.f;
+				if (SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_LEFT_STICK)) step.speed = 4.f;
+				const bool reset = SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_NORTH);
+				if (reset && !camera_reset_was) free_camera.anchored = false;
+				camera_reset_was = reset;
+				if (free_camera.anchored) free_camera.step(step,camera_dt);
+			}
+		} else camera_reset_was = false;
 		const bool stopped = paused || menu.is_open();
 		const bool ff = !stopped && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_TAB];
 #if defined(VF3_IOS)
@@ -2748,6 +2943,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			frames_run += due;
 		}
 		// the inputs the game reads during a frame, set before it starts (or its first half)
+		static vf3_stage::Picker dural_stage_picker;
 		auto frame_inputs = [&](hotkey &hk, InputScript::Actions &act, bool &left_test) {
 				#if defined(VF3_IOS)
                 // Seed after any menu pause before starting the emulation worker.
@@ -2785,6 +2981,14 @@ static int run_game(int argc, char **argv, bool &quit_application)
 				if (service_frames > 0) { c.service[0] = true; service_frames--; }
 				if (test_pending && game_frame >= BOOT_FRAMES) { test_pending = false; test_frames = 10; }
 				if (test_frames > 0) { c.test[0] = true; test_frames--; }
+				if (camera_controls) {
+					for (int p=0; p<2; ++p)
+						c.up[p]=c.down[p]=c.left[p]=c.right[p]=c.punch[p]=c.kick[p]=c.guard[p]=c.escape[p]=c.start[p]=c.coin[p]=false;
+				}
+				if (!in_test && !scripted) vf3_stage::apply(dural_stage_picker, board.ram, c, cfg.dural_stage_method);
+				else dural_stage_picker = {};
+				game.make_select_plate = cfg.wide_select_fills && picture_aspect() > 4.0/3.0 + 0.01;
+				game.builder.cull_off = camera_controls;
 				game.builder.widen = std::max(1.0f, float(picture_aspect()) * 0.75f) * 1.05f;   // (a little more: smooth motion)
 		};
 		for (int i = 0; i < due && running; i++) {
@@ -2818,11 +3022,21 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			if (audio && !game.audio.empty() && !ff && rec.dir.empty())
 				SDL_PutAudioStreamData(audio, game.audio.data(), int(game.audio.size() * sizeof(int16_t)));
 			game.publish();
+			++published_picture;
 #if defined(VF3_IOS)
             if(in_test || ios_background || ff)board.combat_feedback.stop();
             feedback.frame(board.combat_feedback.snapshot(board.ram,board.frame),pads,cfg.haptic_enabled,ff || ios_background || in_test,cfg.haptic_players,cfg.haptic_strength);
 #endif
 			game_frame++;
+			// Revision D sets the CPU-order shuffle mark after Start. Supply a fresh seed before its shuffle (96edd25).
+			static bool last_shuffle_mark = false;
+			const bool shuffle_mark = (board.ram[0x106008 ^ 3] & 4) != 0;
+			if (shuffle_mark && !last_shuffle_mark && cfg.random_cpu_order && !scripted) {
+				uint32_t seed = uint32_t(SDL_GetTicksNS());
+				try { seed = std::random_device{}(); } catch (...) { /* clock fallback */ }
+				std::memcpy(board.ram.data() + 0x1060B0, &seed, sizeof seed);
+			}
+			last_shuffle_mark = shuffle_mark;
 			pace.frames++;
 			pace.emu_ms += double(SDL_GetTicksNS() - te) / 1e6;
 			t9.frames++;
@@ -2887,8 +3101,10 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		}
 		// (hidden, or vsync off: nothing paces the passes to the screen, a picture each pass was ~500 a second; as VF1's)
 		const bool every_refresh = !hidden && vsync_on && screen_hz <= cap * 1.05;
-		const bool new_2d_due = new_frame && (!smooth || stopped || cap >= FRAME_HZ || smooth_budget >= 1);
-		const bool draw = rec.on || new_2d_due || (smooth && !stopped && !unseen && (smooth_budget >= 1 || every_refresh)) || !first_shown;
+		// Upstream picture caps hold for game frames as well as interpolated frames. The cadence/budget never drives emulation.
+		const bool refresh_allowed = every_refresh || smooth_budget >= 1;
+		const bool normal_picture = new_frame && (stopped || cap >= FRAME_HZ || refresh_allowed);
+		const bool draw = rec.on || !first_shown || (camera_controls && refresh_allowed) || (smooth && !stopped && !unseen ? refresh_allowed : normal_picture);
 		if (draw) {
 			smooth_budget = std::max(0.0, smooth_budget - 1);
 			t9.pictures++;
@@ -3123,6 +3339,7 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	if (crt_shader) SDL_ReleaseGPUShader(SDL_GetGPURendererDevice(ren), crt_shader);
 	SDL_DestroyTexture(tex_below);
 	SDL_DestroyTexture(tex_above);
+		if (dural_tex) { SDL_DestroyTexture(dural_tex); dural_tex = nullptr; }
 	SDL_DestroyRenderer(ren);
 	SDL_DestroyWindow(win);
 

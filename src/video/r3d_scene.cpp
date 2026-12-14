@@ -342,8 +342,8 @@ void SceneBuilder::node_one(uint32_t addr)
 	const float x = cur.m[12], y = cur.m[13], z = cur.m[14];
 	const float cull_r = float16(w7 & 0xFFFF) * attr.scale;
 	const float blend_r = float16(w7 >> 16) * attr.scale;
-	const bool outside = (z * planes.lu - x * planes.lv) > cull_r || (z * planes.tu + y * planes.tw) > cull_r ||
-		(z * planes.ru - x * planes.rv) > cull_r || (z * planes.bu + y * planes.bw) > cull_r;
+	const bool outside = !cull_off && ((z * planes.lu - x * planes.lv) > cull_r || (z * planes.tu + y * planes.tw) > cull_r ||
+		(z * planes.ru - x * planes.rv) > cull_r || (z * planes.bu + y * planes.bw) > cull_r);
 	float lod_scale = attr.no_cull ? std::numeric_limits<float>::max() : blend_r / std::sqrt(x * x + y * y + z * z);
 	if (!(lod_scale >= 0)) lod_scale = 0;   // NaN too
 	const int lod_entry = (w1 >> 12) & 0x7F;
@@ -681,6 +681,8 @@ Meshes SceneBuilder::parse(const uint32_t *src, bool dynamic)
 				mesh->verts.push_back(p[2]);
 				mesh->verts.push_back(p[3]);
 			}
+			mesh->quads.resize(mesh->verts.size() / 3);
+			if (count == 4) mesh->quads[mesh->verts.size() / 3 - 2] = 1;
 		};
 		const bool discard = (h[0] & 0x300) == 0x300;
 		if ((h[1] & 0x10) && !discard) {
@@ -1456,10 +1458,12 @@ bool interpolate(const Scene &a, const Scene &b, float t, Scene &out, InterpStat
 		static const bool no_still = getenv("VF3_NO_STILL") != nullptr;   // (tests: as before)
 		if (!no_still) {
 			std::unordered_map<uint32_t, std::vector<int>> was_at, now_at;
+			bool built = false;   // (made once: was_at empty doesn't mean not made, when the frame before had none)
 			for (size_t j = 0; j < now.size(); j++) {
 				if (np.from[v][j] >= 0 || (pair[j] >= 0 && snap[j] != 2 && snap[j] != 3) || grain(now[j]) ||
 				    radius2(now[j]) < 0.01f * dist2(now[j])) continue;
-				if (was_at.empty()) {
+				if (!built) {
+					built = true;
 					for (size_t i = 0; i < was.size(); i++) was_at[was[i].addr].push_back(int(i));
 					for (size_t k = 0; k < now.size(); k++)
 						if (np.from[v][k] >= 0 && np.from[v][k] == pair[k] && !grain(now[k])) now_at[now[k].addr].push_back(int(k));
