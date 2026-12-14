@@ -510,7 +510,7 @@ struct settings
 		flag("background_filter", smooth_bg);   // (VF1's and VF2's name)
 		flag("sharp_textures", sharp_textures);
 		num("screen_filter", filter, 0, 2);
-		num("ios_resolution",ios_resolution,0,6); num("brightness",brightness,crt_colour::BRIGHT_MIN,crt_colour::BRIGHT_MAX);
+		num("ios_resolution",ios_resolution,0,6); num("brightness_linear",brightness,crt_colour::BRIGHT_MIN,crt_colour::BRIGHT_MAX);
 		num("hud_hidden", hud_hidden, 0, 1);
 		bool legacy_korean = false;
   flag("korean_menu", legacy_korean);
@@ -577,7 +577,7 @@ struct settings
 		if (!gpu3d_failed.empty()) fprintf(f, "gpu_3d_failed = %s\n", gpu3d_failed.c_str());
 		fprintf(f, "crt_colours = %d\nsharp_textures = %d\n", crt_colours, int(sharp_textures));
 		if (graphics) fprintf(f, "graphics = %d\n", graphics);
-		fprintf(f,"ios_resolution = %d\nbrightness = %d\n",ios_resolution,brightness);
+		fprintf(f,"ios_resolution = %d\nbrightness_linear = %d\n",ios_resolution,brightness);
 		fprintf(f, "hud_hidden = %d\nmenu_language = %d\ndural_stage_method = %d\narcade_random_order = %d\ndural_select = %d\nwide_select_fills = %d\n", hud_hidden, menu_language, dural_stage_method, int(random_cpu_order), int(dural_select), int(wide_select_fills));
 		if (debug_mode) fprintf(f, "debug_mode = 1\n");
 		fprintf(f, "gamma = %d\n", gamma);
