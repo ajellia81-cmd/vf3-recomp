@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ios:
-    if: github.repository == 'ajellia81-cmd/vf3-recomp'
+    if: github.repository == 'ajellia81-cmd/vf3-recomp' && !contains(github.event.head_commit.message, '[vf3-offline-20261226-ipa]')
     runs-on: macos-15
     timeout-minutes: 60
     steps:
