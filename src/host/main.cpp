@@ -111,6 +111,9 @@
 #include "display_color.h"
 #include "crt_colour_params.h"
 #include "present_rate.h"
+#if defined(VF3_IOS)
+#include "ios_render_pacing.h"
+#endif
 #include "controls.h"
 #include "sysinfo.h"
 #include "d3d11_map.h"
@@ -870,8 +873,33 @@ struct Game
 		finish_frame(sound_on, picture);
 		sysinfo::note_frame();   // (on the thread that ran it: the game's own, when it has one)
 	}
-	void start_frame() { board.run_frame_start(); }
+	void start_frame()
+	{
+#if defined(VF3_IOS)
+		frame_first_ms = 0;
+		frame_start_ns = SDL_GetTicksNS();
+#endif
+		board.run_frame_start();
+	}
+#if defined(VF3_IOS)
+	// Do not count time spent rendering between the two halves.
+	uint64_t frame_start_ns = 0;
+	double frame_first_ms = 0;
+	std::atomic<double> frame_cost_ms{3.0};
+	void suspend_frame_timer() { frame_first_ms = double(SDL_GetTicksNS() - frame_start_ns) / 1e6; }
+	void resume_frame_timer() { frame_start_ns = SDL_GetTicksNS(); }
+#endif
 	void finish_frame(bool sound_on, bool picture)
+	{
+		finish_frame_work(sound_on, picture);
+#if defined(VF3_IOS)
+		const double ms = frame_first_ms + double(SDL_GetTicksNS() - frame_start_ns) / 1e6;
+		const double old = frame_cost_ms.load(std::memory_order_relaxed);
+		frame_cost_ms.store(old + (std::min(ms, 60.0) - old) * 0.05, std::memory_order_relaxed);
+		frame_first_ms = 0;
+#endif
+	}
+	void finish_frame_work(bool sound_on, bool picture)
 	{
 		board.run_frame_end();
 		if (!sound_thread.joinable()) sound_start();
@@ -2776,7 +2804,17 @@ static int run_game(int argc, char **argv, bool &quit_application)
 	uint64_t frames_run = 0, clock_t = SDL_GetTicksNS(), pass = 0;
 	bool shown = false, first_shown = false;
 	bool new_frame = true;
-	auto restart_clock_real = [&] { frame_clock = double(frames_run); clock_t = SDL_GetTicksNS(); even_real = even_shown = 0; };
+#if defined(VF3_IOS)
+	vf3_ios_pacing::RenderPacer render_pacer;
+#endif
+	auto restart_clock_real = [&] {
+		frame_clock = double(frames_run);
+		clock_t = SDL_GetTicksNS();
+		even_real = even_shown = 0;
+#if defined(VF3_IOS)
+		render_pacer.reset();
+#endif
+	};
 	pace.t0 = SDL_GetTicksNS();
 	int shot_n = 0;
 	m3::Controls script_ctl;
@@ -2933,6 +2971,9 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		feedback.sync(pads,stopped || ff || ios_background || !cfg.haptic_enabled);
 #endif
 		int due = 0;
+#if defined(VF3_IOS)
+		int pass_burst = vf3_ios_pacing::RenderPacer::normal_burst;
+#endif
 		if (stopped) {
 			pace.stopped_s += double(SDL_GetTicksNS() - clock_t) / 1e9;   // (the menu's time isn't the game's)
 			restart_clock_real();
@@ -2972,6 +3013,11 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			// and never back)
 			static const bool no_even = getenv("VF3_NO_EVEN_PACE") != nullptr;   // (tests: by the real clock, as before)
 			pass_avg += (dt - pass_avg) * 0.05;
+#if defined(VF3_IOS)
+			// Sample wall time before display cadence smoothing.
+			if (ios_background || ff || hidden) render_pacer.reset();
+			else pass_burst = render_pacer.burst(dt, game.frame_cost_ms.load(std::memory_order_relaxed), FRAME_HZ);
+#endif
 			const double per = pass_avg * screen_hz, whole = std::round(per);
 			const bool unseen_now = !hidden && (SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
 			if (!no_even && cfg.smooth && !hidden && !unseen_now && screen_hz <= (gov.smooth_off ? 60 : 120) * 1.05 &&
@@ -2996,11 +3042,15 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			}
 			frame_clock += dt * rate;
 			due = int(int64_t(std::floor(frame_clock)) - int64_t(frames_run));
+#if defined(VF3_IOS)
+			due = vf3_ios_pacing::RenderPacer::limit(frame_clock, double(frames_run), due, low, pass_burst, ff);
+#else
 			if (due > 8) due = 1, frame_clock = double(frames_run + 1);
 			due = std::max(due, low);
 			if (due > 0) frame_clock = std::max(frame_clock, double(frames_run + due));
 			due = std::max(due, 0);
 			if (!ff && due > 2 && due > low) { frame_clock -= due - std::max(2, low); due = std::max(2, low); }
+#endif
 			if (ff) { due = 8; frame_clock = double(frames_run + due); }
 			else if (sound_full) { due = 0; frame_clock = std::min(frame_clock, double(frames_run) + 1); }
 			frames_run += due;
@@ -3057,9 +3107,15 @@ static int run_game(int argc, char **argv, bool &quit_application)
 		for (int i = 0; i < due && running; i++) {
 			// A frame more than this pass's first (a slow pass let two fall due): started on the game's own thread, not
 			// run here, and taken next pass (run here it made this pass slow too, and the next, one after another)
+#if defined(VF3_IOS)
+			if (emu_threaded && !half && !ff && cfg.smooth && vf3_ios_pacing::RenderPacer::defer(i, due, pass_burst)) {
+				frames_run -= uint64_t(due - i);
+				vf3_ios_pacing::RenderPacer::deferred_clock(frame_clock, double(frames_run), i, due, pass_burst);
+#else
 			if (emu_threaded && i > 0 && !half && !ff && cfg.smooth) {
 				frames_run -= uint64_t(due - i);
 				frame_clock = std::min(frame_clock, double(frames_run) + 1.0);
+#endif
 				const uint64_t th = SDL_GetTicksNS();
 				frame_inputs(half_hk, half_act, half_left);
 				game.job_start(!ff);
@@ -3076,7 +3132,12 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			else frame_inputs(hk, act, left_test);
 			if (half) {
 				if (emu_threaded) game.job_wait();
-				else game.finish_frame(!ff, true);
+				else {
+#if defined(VF3_IOS)
+					game.resume_frame_timer();
+#endif
+					game.finish_frame(!ff, true);
+				}
 				half = false;
 				pass_kind = std::max(pass_kind, 2);
 			} else { game.run_frame(!ff, true); pass_kind = 3; }
@@ -3132,7 +3193,12 @@ static int run_game(int argc, char **argv, bool &quit_application)
 			const uint64_t th = SDL_GetTicksNS();
 			frame_inputs(half_hk, half_act, half_left);
 			if (emu_threaded) game.job_start(!ff);
-			else game.start_frame();
+			else {
+				game.start_frame();
+#if defined(VF3_IOS)
+				game.suspend_frame_timer();
+#endif
+			}
 			half = true;
 			pass_kind = std::max(pass_kind, 1);
 			half_ns = SDL_GetTicksNS() - th;
